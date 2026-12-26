@@ -9,6 +9,44 @@ from app.constants import IS_MAC, IS_WIN, get_app_data_dir
 SUPPORTED_BROWSERS = ("Chrome", "Safari", "Firefox", "Edge", "Brave")
 
 
+def get_mac_browser_data_dir(name: str) -> Path | None:
+    """Путь к папке профиля/cookies браузера на macOS."""
+    home = Path.home()
+    mapping = {
+        "Chrome": home / "Library" / "Application Support" / "Google" / "Chrome",
+        "Brave": home / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser",
+        "Edge": home / "Library" / "Application Support" / "Microsoft Edge",
+        "Firefox": home / "Library" / "Application Support" / "Firefox" / "Profiles",
+        "Safari": home / "Library" / "Containers" / "com.apple.Safari" / "Data" / "Library" / "Cookies",
+    }
+    return mapping.get(name)
+
+
+def check_browser_cookies_access(name: str) -> str:
+    """
+    Проверяет доступ к папке cookies браузера из главного процесса приложения.
+    На macOS обращение из главного процесса само вызывает системный запрос разрешения
+    (если ОС его поддерживает), либо возвращает 'permission_denied'.
+    Возвращает: 'ok' | 'permission_denied' | 'not_found'
+    """
+    if not IS_MAC or name not in SUPPORTED_BROWSERS:
+        return "ok"
+    data_dir = get_mac_browser_data_dir(name)
+    if not data_dir:
+        return "ok"
+    try:
+        # Пробуем прочитать директорию из главного процесса .app
+        with os.scandir(data_dir) as it:
+            next(it, None)
+        return "ok"
+    except PermissionError:
+        return "permission_denied"
+    except FileNotFoundError:
+        return "not_found"
+    except OSError:
+        return "ok"
+
+
 def is_browser_installed(name: str) -> bool:
     """Проверяет, установлен ли конкретный браузер на компьютере."""
     if IS_MAC:

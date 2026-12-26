@@ -10,7 +10,11 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from app.binaries import BinaryManager
-from app.config import AppConfig
+from app.config import (
+    SUPPORTED_BROWSERS,
+    AppConfig,
+    check_browser_cookies_access,
+)
 from app.constants import (
     APP_AUTHOR,
     APP_NAME,
@@ -68,6 +72,132 @@ def sync_segmented_colors(seg: ctk.CTkSegmentedButton) -> None:
                 btn.configure(text_color=MAC_TEXT_MAIN)
     except Exception:
         pass
+
+
+class MacPermissionDialog(ctk.CTkToplevel):
+    """Минималистичное окно помощи, если macOS заблокировала доступ к cookies браузера."""
+
+    def __init__(
+        self,
+        parent: "VideoDownloaderApp",
+        browser_name: str,
+        on_retry,
+    ) -> None:
+        super().__init__(parent)
+        self.parent = parent
+        self.on_retry = on_retry
+
+        self.title("Доступ к cookies")
+        self.resizable(False, False)
+        self.configure(fg_color=MAC_BG)
+        self.transient(parent)
+
+        width, height = 360, 205
+        self.update_idletasks()
+        px = parent.winfo_x() + (parent.winfo_width() - width) // 2
+        py = parent.winfo_y() + (parent.winfo_height() - height) // 2
+        self.geometry(f"{width}x{height}+{max(px, 40)}+{max(py, 40)}")
+
+        card = ctk.CTkFrame(
+            self,
+            fg_color=MAC_PANEL,
+            corner_radius=12,
+            border_width=1,
+            border_color=MAC_BORDER,
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ctk.CTkLabel(
+            card,
+            text=f"macOS блокирует cookies {browser_name}",
+            font=FONT_BOLD,
+            text_color=MAC_TEXT_MAIN,
+            anchor="w",
+        ).pack(fill="x", padx=14, pady=(12, 4))
+
+        ctk.CTkLabel(
+            card,
+            text=(
+                "YouTube требует cookies браузера, но macOS скрыла их от приложения.\n"
+                "Откройте настройки ниже, добавьте Video Downloader в «Доступ к диску» "
+                "и перезапустите приложение (или выберите файл cookies.txt)."
+            ),
+            font=FONT_SMALL,
+            text_color=MAC_TEXT_SUB,
+            anchor="w",
+            justify="left",
+            wraplength=308,
+        ).pack(fill="x", padx=14, pady=(0, 10))
+
+        ctk.CTkButton(
+            card,
+            text="Открыть «Доступ к диску» в macOS",
+            height=30,
+            corner_radius=8,
+            font=FONT_SMALL,
+            fg_color=MAC_BLUE,
+            hover_color=MAC_BLUE_HOVER,
+            text_color="#FFFFFF",
+            command=self._open_macos_privacy,
+        ).pack(fill="x", padx=14, pady=(0, 6))
+
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=14, pady=(0, 12))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Выбрать cookies.txt",
+            height=28,
+            corner_radius=8,
+            font=FONT_SMALL,
+            fg_color=MAC_CONTROL,
+            hover_color=MAC_HOVER,
+            text_color=MAC_TEXT_MAIN,
+            command=self._pick_cookies_file,
+        ).pack(side="left", fill="x", expand=True)
+
+        ctk.CTkButton(
+            btn_row,
+            text="Повторить",
+            height=28,
+            width=90,
+            corner_radius=8,
+            font=FONT_SMALL,
+            fg_color=MAC_CONTROL,
+            hover_color=MAC_HOVER,
+            text_color=MAC_TEXT_MAIN,
+            command=self._retry,
+        ).pack(side="right", padx=(8, 0))
+
+        self.after(50, self._safe_grab)
+        self.focus_force()
+
+    def _safe_grab(self) -> None:
+        try:
+            if self.winfo_exists():
+                self.grab_set()
+        except tk.TclError:
+            pass
+
+    def _open_macos_privacy(self) -> None:
+        try:
+            subprocess.Popen([
+                "open",
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+            ])
+        except Exception:
+            pass
+
+    def _pick_cookies_file(self) -> None:
+        self.destroy()
+        self.parent.cookies_menu.set("Файл...")
+        self.parent.on_cookies_mode_change("Файл...")
+        if self.parent.cookies_mode == "Файл...":
+            self.on_retry()
+
+    def _retry(self) -> None:
+        self.destroy()
+        self.on_retry()
 
 
 class UpdateDialog(ctk.CTkToplevel):
@@ -1266,6 +1396,27 @@ class VideoDownloaderApp(ctk.CTk):
             )
             return
 
+        # На macOS проверяем доступ к cookies из главного процесса (вызывает системный запрос
+        # или сразу показывает 1-клик подсказку для YouTube, если macOS заблокировала папку браузера).
+        cookies_mode = self.cookies_mode
+        cookies_file = self.cookies_file_path
+        url_lower = task.url.lower()
+        is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
+        if IS_MAC and cookies_mode in SUPPORTED_BROWSERS:
+            access = check_browser_cookies_access(cookies_mode)
+            if access == "permission_denied":
+                if is_youtube:
+                    task.add_log(
+                        f"macOS заблокировала доступ к cookies {cookies_mode} (нужен «Доступ к диску»)."
+                    )
+                    MacPermissionDialog(
+                        self,
+                        cookies_mode,
+                        on_retry=lambda tid=task_id: self.start_task(tid),
+                    )
+                    return
+                cookies_mode = "Выкл"
+
         task.status = "Скачивание..."
         task.progress = 0.0
         task.downloaded_files.clear()
@@ -1276,9 +1427,6 @@ class VideoDownloaderApp(ctk.CTk):
         ui["start_btn"].configure(state="disabled")
         task.add_log("Запуск...")
         self.update_log_display(task)
-
-        cookies_mode = self.cookies_mode
-        cookies_file = self.cookies_file_path
 
         def _on_title(title: str) -> None:
             task.title = title
