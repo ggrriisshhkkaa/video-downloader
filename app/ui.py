@@ -92,7 +92,7 @@ class MacPermissionDialog(ctk.CTkToplevel):
         self.configure(fg_color=MAC_BG)
         self.transient(parent)
 
-        width, height = 360, 205
+        width, height = 360, 245
         self.update_idletasks()
         px = parent.winfo_x() + (parent.winfo_width() - width) // 2
         py = parent.winfo_y() + (parent.winfo_height() - height) // 2
@@ -118,16 +118,16 @@ class MacPermissionDialog(ctk.CTkToplevel):
         ctk.CTkLabel(
             card,
             text=(
-                "YouTube требует cookies браузера, но macOS скрыла их от приложения.\n"
-                "Откройте настройки ниже, добавьте Video Downloader в «Доступ к диску» "
-                "и перезапустите приложение (или выберите файл cookies.txt)."
+                "Для YouTube нужны cookies браузера, но macOS скрыла их от нового .app.\n"
+                "Добавьте Video Downloader в «Доступ к диску» один раз и перезапустите "
+                "(или выберите файл cookies.txt)."
             ),
             font=FONT_SMALL,
             text_color=MAC_TEXT_SUB,
             anchor="w",
             justify="left",
             wraplength=308,
-        ).pack(fill="x", padx=14, pady=(0, 10))
+        ).pack(fill="x", padx=14, pady=(0, 12))
 
         ctk.CTkButton(
             card,
@@ -139,7 +139,7 @@ class MacPermissionDialog(ctk.CTkToplevel):
             hover_color=MAC_BLUE_HOVER,
             text_color="#FFFFFF",
             command=self._open_macos_privacy,
-        ).pack(fill="x", padx=14, pady=(0, 6))
+        ).pack(fill="x", padx=14, pady=(0, 8))
 
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
         btn_row.pack(fill="x", padx=14, pady=(0, 12))
