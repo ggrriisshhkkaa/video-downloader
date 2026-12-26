@@ -179,10 +179,12 @@ class DownloadEngine:
             "-o", os.path.join(task.download_dir, "%(title)s.%(ext)s"),
             "--trim-filenames", "180",
             "--no-simulate",
+            "--no-quiet",
+            "--progress",
             "--print", "before_dl:__VD_TITLE__:%(title)s",
             "--print", "after_move:__VD_FILE__:%(filepath)s",
             "--progress-template",
-            "[download] %(progress._percent_str)s at %(progress._speed_str)s ETA %(progress._eta_str)s",
+            "download:[download] %(progress._percent_str)s at %(progress._speed_str)s ETA %(progress._eta_str)s",
             "--newline",
         ])
         if IS_WIN:
@@ -327,22 +329,25 @@ class DownloadEngine:
                         if fp not in task.downloaded_files:
                             task.downloaded_files.append(fp)
                 elif "Merging formats into" in clean_line:
+                    on_status("Сборка файла...", None)
                     m = MERGING_RE.search(clean_line)
                     if m:
                         fp = m.group(1).strip().strip("\"'")
                         if fp not in task.downloaded_files:
                             task.downloaded_files.append(fp)
+                elif "[ExtractAudio]" in clean_line:
+                    on_status("Конвертация аудио...", None)
 
                 if "[download]" in clean_line and "%" in clean_line:
-                    try:
-                        parts = clean_line.split("%", 1)[0].split()
-                        if parts:
-                            percent = float(parts[-1].strip())
+                    m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", clean_line)
+                    if m_pct:
+                        try:
+                            percent = float(m_pct.group(1))
                             progress = min(max(percent / 100.0, 0.0), 1.0)
                             task.progress = progress
                             on_progress(progress, f"{int(progress * 100)}%")
-                    except ValueError:
-                        pass
+                        except ValueError:
+                            pass
 
                 if any(
                     k in clean_line
