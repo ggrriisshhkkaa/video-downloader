@@ -2,25 +2,214 @@ import os
 import re
 import signal
 import subprocess
+import urllib.parse
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
 from app.binaries import BinaryManager
-from app.constants import IS_WIN, get_subprocess_kwargs
+from app.config import ALL_KNOWN_BROWSERS, get_yt_dlp_browser_spec
+from app.constants import IS_MAC, IS_WIN, get_subprocess_kwargs
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 PLAYLIST_PROGRESS_RE = re.compile(r"Downloading (?:video|item) (\d+) of (\d+)")
 MERGING_RE = re.compile(r'Merging formats into\s+["\']?(.*?)["\']?$')
 ALREADY_DL_RE = re.compile(r"\[download\]\s+(.*?)\s+has already been downloaded")
 AV1_STREAM_RE = re.compile(r"Video:\s*av1\b", re.IGNORECASE)
+URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
-BROWSER_MAP = {
-    "Chrome": "chrome",
-    "Safari": "safari",
-    "Firefox": "firefox",
-    "Edge": "edge",
-    "Brave": "brave",
-}
+
+@dataclass
+class ErrorDiagnosis:
+    """Понятное пользователю описание ошибки и рекомендуемое действие."""
+    title: str
+    hint: str
+    action: str | None = None  # "open_settings" | "macos_permission" | None
+
+
+def extract_clean_url(raw_text: str) -> str:
+    """
+    Вытаскивает ссылку из вставленного текста (например, из пересланного сообщения)
+    и автоматически разворачивает редиректы поиска Google / Яндекса, если внутри есть прямая ссылка.
+    """
+    text = raw_text.strip()
+    if not text:
+        return ""
+    m = URL_EXTRACT_RE.search(text)
+    if m:
+        url = m.group(0).rstrip(".,);!\"'")
+    else:
+        first_token = text.split()[0]
+        url = first_token if first_token.startswith(("http://", "https://")) else "https://" + first_token
+
+    # Пробуем вытащить прямую ссылку из параметров поиска (google.com/url?q=..., yandex.ru/video/...?url=...)
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.netloc or "").lower()
+        if any(h in host for h in ("yandex.", "ya.ru", "google.")):
+            qs = urllib.parse.parse_qs(parsed.query)
+            for key in ("url", "u", "q", "redir", "target"):
+                vals = qs.get(key)
+                if vals and vals[0].startswith(("http://", "https://")):
+                    return vals[0]
+    except Exception:
+        pass
+    return url
+
+
+def check_search_preview_url(url: str) -> ErrorDiagnosis | None:
+    """Проверяет, не вставил ли пользователь ссылку на превью из поиска Яндекса или Google."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.netloc or "").lower()
+        path = (parsed.path or "").lower()
+    except Exception:
+        return None
+
+    if ("yandex." in host or host == "ya.ru" or host.endswith(".ya.ru")) and (
+        path.startswith("/video") or path.startswith("/search") or path.startswith("/images")
+    ):
+        return ErrorDiagnosis(
+            title="Это ссылка на поиск Яндекса, а не на видео",
+            hint="Откройте видео на исходном сайте (Rutube, YouTube, VK) и скопируйте ссылку оттуда.",
+        )
+
+    if "google." in host and path.startswith("/search"):
+        return ErrorDiagnosis(
+            title="Это ссылка на поиск Google, а не на видео",
+            hint="Перейдите на сам сайт с видео (YouTube, Rutube, VK) и скопируйте ссылку оттуда.",
+        )
+
+    return None
+
+
+def diagnose_download_error(log_lines: list[str], cookies_mode: str) -> ErrorDiagnosis:
+    """Анализирует вывод yt-dlp и возвращает понятное объяснение + подсказку."""
+    joined = "\n".join(log_lines).lower()
+
+    # 1. YouTube требует авторизацию / подтверждение «вы не бот» / возрастное ограничение
+    if any(
+        k in joined
+        for k in (
+            "sign in to confirm you",
+            "confirm you’re not a bot",
+            "confirm you're not a bot",
+            "sign in to confirm your age",
+            "age-restricted",
+            "use --cookies-from-browser",
+        )
+    ):
+        return ErrorDiagnosis(
+            title="YouTube требует вход в аккаунт",
+            hint="Откройте Настройки и выберите браузер, в котором вы вошли в YouTube.",
+            action="open_settings",
+        )
+
+    # 2. База cookies браузера не найдена или недоступна
+    if "could not find" in joined and "cookie" in joined:
+        if IS_MAC and cookies_mode in ALL_KNOWN_BROWSERS:
+            return ErrorDiagnosis(
+                title=f"Нет доступа к cookies {cookies_mode}",
+                hint="Дайте приложению «Доступ к диску» в macOS или выберите другой браузер в Настройках.",
+                action="macos_permission",
+            )
+        return ErrorDiagnosis(
+            title=f"В {cookies_mode} не найдены cookies YouTube",
+            hint="Откройте Настройки и выберите браузер, в котором вы реально пользуетесь YouTube.",
+            action="open_settings",
+        )
+
+    if any(k in joined for k in ("could not copy", "dpapi", "failed to decrypt", "operation not permitted")):
+        if IS_MAC:
+            return ErrorDiagnosis(
+                title=f"macOS заблокировала cookies {cookies_mode}",
+                hint="Разрешите «Доступ к диску» для Video Downloader или выберите другой браузер в Настройках.",
+                action="macos_permission",
+            )
+        return ErrorDiagnosis(
+            title=f"Браузер {cookies_mode} заблокировал cookies",
+            hint="Закройте браузер на время скачивания или выберите другой браузер в Настройках.",
+            action="open_settings",
+        )
+
+    # 3. Приватное / удалённое / только для спонсоров
+    if any(
+        k in joined
+        for k in (
+            "private video",
+            "video unavailable",
+            "this video has been removed",
+            "members-only",
+            "join this channel",
+            "account associated with this video has been terminated",
+        )
+    ):
+        return ErrorDiagnosis(
+            title="Видео удалено, приватное или закрыто",
+            hint="Если у вас есть доступ к нему в браузере — выберите этот браузер в Настройках.",
+            action="open_settings",
+        )
+
+    # 4. Региональные ограничения
+    if any(
+        k in joined
+        for k in (
+            "not available in your country",
+            "geo-restricted",
+            "uploader has not made this video available",
+        )
+    ):
+        return ErrorDiagnosis(
+            title="Видео недоступно в вашем регионе",
+            hint="Попробуйте включить или сменить страну в VPN и нажмите ▶.",
+        )
+
+    # 5. Прямой эфир / премьера
+    if any(k in joined for k in ("live event will begin", "premieres in", "is offline")):
+        return ErrorDiagnosis(
+            title="Трансляция ещё не началась",
+            hint="Дождитесь окончания эфира и попробуйте скачать снова.",
+        )
+
+    # 6. Неверная или неподдерживаемая ссылка
+    if any(k in joined for k in ("unsupported url", "is not a valid url", "no video formats found")):
+        return ErrorDiagnosis(
+            title="Ссылка не поддерживается или нет видео",
+            hint="Проверьте, что скопировали полную ссылку на страницу с видео.",
+        )
+
+    # 7. Ошибки сети / VPN / лимиты
+    if any(
+        k in joined
+        for k in (
+            "unable to download webpage",
+            "timed out",
+            "nameresolutionerror",
+            "failed to resolve",
+            "connectionreseterror",
+            "http error 429",
+            "too many requests",
+            "network is unreachable",
+        )
+    ):
+        return ErrorDiagnosis(
+            title="Проблема с сетью или VPN",
+            hint="Проверьте интернет / VPN и нажмите ▶ для повторной попытки.",
+        )
+
+    # 8. Нет места на диске или прав на запись
+    if any(k in joined for k in ("no space left", "errno 28", "permission denied")):
+        return ErrorDiagnosis(
+            title="Нет места на диске или прав на запись",
+            hint="Освободите место или выберите другую папку для сохранения (📁).",
+        )
+
+    # 9. Запасной вариант
+    return ErrorDiagnosis(
+        title="Не удалось скачать видео",
+        hint="Нажмите ℹ чтобы увидеть детали, или обновите движок yt-dlp в Настройках.",
+        action="open_settings",
+    )
 
 
 class VideoDownloadTask:
@@ -51,11 +240,11 @@ class VideoDownloadTask:
         self.ui_elements: dict = {}
         self.is_cancelled = False
         self.downloaded_files: list[str] = []
+        self.last_error: ErrorDiagnosis | None = None
 
     def add_log(self, message: str) -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
         self.log.append(f"[{timestamp}] {message}")
-        # Ограничиваем размер лога в памяти
         if len(self.log) > 200:
             self.log = self.log[-150:]
 
@@ -125,8 +314,9 @@ class DownloadEngine:
             )
             args.extend(["--user-agent", ua])
 
-        if cookies_mode in BROWSER_MAP:
-            args.extend(["--cookies-from-browser", BROWSER_MAP[cookies_mode]])
+        browser_spec = get_yt_dlp_browser_spec(cookies_mode)
+        if browser_spec:
+            args.extend(["--cookies-from-browser", browser_spec])
         elif (
             cookies_mode == "Файл..."
             and cookies_file_path
@@ -249,12 +439,15 @@ class DownloadEngine:
         on_status: Callable[[str, str | None], None],
         on_progress: Callable[[float, str], None],
         on_log: Callable[[], None],
-        on_done: Callable[[bool], None],
+        on_done: Callable[[bool, ErrorDiagnosis | None], None],
         _allow_cookie_fallback: bool = True,
+        _original_cookies_mode: str | None = None,
     ) -> None:
         """Запускает скачивание в одном процессе yt-dlp и затем постобработку."""
         if task.is_cancelled:
             return
+        initial_cookies = _original_cookies_mode or cookies_mode
+        run_lines: list[str] = []
         try:
             popen_kwargs: dict = {
                 "stdout": subprocess.PIPE,
@@ -285,7 +478,9 @@ class DownloadEngine:
                 if not clean_line:
                     continue
 
+                run_lines.append(clean_line)
                 low_line = clean_line.lower()
+
                 if any(
                     err in low_line
                     for err in (
@@ -316,7 +511,6 @@ class DownloadEngine:
                     if m:
                         on_status(f"Видео {m.group(1)} из {m.group(2)}", None)
 
-                # Резервный парсинг путей на случай, если after_move не сработал
                 if "[download]" in clean_line and "has already been downloaded" in clean_line:
                     m = ALREADY_DL_RE.search(clean_line)
                     if m:
@@ -354,14 +548,6 @@ class DownloadEngine:
                     for k in ("[download]", "[ExtractAudio]", "Error", "WARNING", "ERROR")
                 ):
                     task.add_log(clean_line[:160])
-                    if "Sign in to confirm you" in clean_line:
-                        task.add_log(
-                            "Подсказка: выберите браузер с авторизованным YouTube в «Cookies» или файл cookies.txt."
-                        )
-                    elif "Operation not permitted" in clean_line or "Could not copy" in clean_line:
-                        task.add_log(
-                            "Подсказка: нет доступа к cookies браузера. Попробуйте другой браузер или файл cookies.txt."
-                        )
                     on_log()
 
             process.wait()
@@ -369,7 +555,7 @@ class DownloadEngine:
                 return
 
             has_valid_file = any(
-                os.path.exists(f) and os.path.getsize(f) > 512 * 1024
+                os.path.exists(f) and os.path.getsize(f) > 10 * 1024
                 for f in task.downloaded_files
             )
 
@@ -379,7 +565,7 @@ class DownloadEngine:
                 and not has_valid_file
                 and cookie_error_seen
                 and _allow_cookie_fallback
-                and cookies_mode in BROWSER_MAP
+                and cookies_mode in ALL_KNOWN_BROWSERS
             ):
                 task.add_log(
                     f"Cookies из {cookies_mode} недоступны — автоматический повтор без cookies..."
@@ -395,6 +581,7 @@ class DownloadEngine:
                     on_log,
                     on_done,
                     _allow_cookie_fallback=False,
+                    _original_cookies_mode=initial_cookies,
                 )
                 return
 
@@ -407,16 +594,23 @@ class DownloadEngine:
                 on_log()
                 self._post_process_files(task, on_status, on_progress, on_log)
                 if not task.is_cancelled:
-                    on_done(True)
+                    on_done(True, None)
             else:
-                task.add_log(f"Код ошибки: {process.returncode}")
+                diagnosis = diagnose_download_error(run_lines + task.log, initial_cookies)
+                task.last_error = diagnosis
+                task.add_log(f"Причина: {diagnosis.title}. {diagnosis.hint}")
                 on_log()
-                on_done(False)
+                on_done(False, diagnosis)
         except Exception as e:
             if not task.is_cancelled:
+                diagnosis = ErrorDiagnosis(
+                    title="Внутренняя ошибка запуска",
+                    hint=f"{str(e)[:90]}",
+                )
+                task.last_error = diagnosis
                 task.add_log(f"Критическая ошибка: {str(e)[:80]}")
                 on_log()
-                on_done(False)
+                on_done(False, diagnosis)
 
     def _post_process_files(
         self,
@@ -436,7 +630,6 @@ class DownloadEngine:
 
             requires_conversion = False
             try:
-                # Проверяем видеокодек напрямую через ffmpeg -i (без необходимости в ffprobe)
                 res = subprocess.run(
                     [self.binaries.ffmpeg_path, "-hide_banner", "-i", file_path],
                     capture_output=True,
@@ -454,6 +647,7 @@ class DownloadEngine:
             if not requires_conversion:
                 continue
 
+            task.status = "Конвертация..."
             on_status("Конвертация...", None)
             on_progress(1.0, "Конвертация")
             task.add_log(f"Конвертация AV1 -> H.264: {os.path.basename(file_path)}...")

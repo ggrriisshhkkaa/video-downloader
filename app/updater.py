@@ -1,5 +1,6 @@
 import os
 import platform
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -155,14 +156,24 @@ def download_and_apply_update(
         new_app = new_apps[0]
 
         script_path = work_dir / "apply_update.sh"
+        q_bundle = shlex.quote(str(app_bundle))
+        q_backup = shlex.quote(f"{app_bundle}.old")
+        q_new = shlex.quote(str(new_app))
+        q_work = shlex.quote(str(work_dir))
         script = f"""#!/bin/bash
 set -e
 while kill -0 {pid} 2>/dev/null; do sleep 0.3; done
-rm -rf "{app_bundle}"
-mv "{new_app}" "{app_bundle}"
-xattr -dr com.apple.quarantine "{app_bundle}" 2>/dev/null || true
-open "{app_bundle}"
-rm -rf "{work_dir}"
+rm -rf {q_backup}
+mv {q_bundle} {q_backup}
+if cp -R {q_new} {q_bundle}; then
+    rm -rf {q_backup}
+else
+    mv {q_backup} {q_bundle}
+    exit 1
+fi
+xattr -dr com.apple.quarantine {q_bundle} 2>/dev/null || true
+open {q_bundle}
+rm -rf {q_work}
 """
         script_path.write_text(script, encoding="utf-8")
         os.chmod(script_path, 0o755)
@@ -184,13 +195,23 @@ rm -rf "{work_dir}"
 
         bat_path = work_dir / "apply_update.bat"
         bat = f"""@echo off
+chcp 65001 >NUL
 :wait
 tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL
 if "%ERRORLEVEL%"=="0" (
     timeout /t 1 /nobreak >NUL
     goto wait
 )
-move /Y "{new_exe}" "{current_exe}" >NUL
+set /a tries=0
+:copy_loop
+copy /Y "{new_exe}" "{current_exe}" >NUL 2>&1
+if errorlevel 1 (
+    set /a tries+=1
+    if %tries% lss 5 (
+        timeout /t 1 /nobreak >NUL
+        goto copy_loop
+    )
+)
 start "" "{current_exe}"
 rmdir /S /Q "{work_dir}" >NUL 2>&1
 """

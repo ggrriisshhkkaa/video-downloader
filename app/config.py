@@ -6,18 +6,56 @@ from typing import Any
 
 from app.constants import IS_MAC, IS_WIN, get_app_data_dir
 
-SUPPORTED_BROWSERS = ("Chrome", "Safari", "Firefox", "Edge", "Brave")
+SUPPORTED_BROWSERS = (
+    ("Chrome", "Яндекс", "Safari", "Firefox", "Edge", "Brave")
+    if IS_MAC
+    else ("Chrome", "Яндекс", "Edge", "Firefox", "Brave")
+)
+ALL_KNOWN_BROWSERS = ("Chrome", "Яндекс", "Safari", "Firefox", "Edge", "Brave")
 
 
-def get_mac_browser_data_dir(name: str) -> Path | None:
-    """Путь к папке профиля/cookies браузера на macOS."""
+def get_browser_data_dir(name: str) -> Path | None:
+    """Путь к папке профиля/cookies браузера на macOS и Windows."""
     home = Path.home()
+    if IS_MAC:
+        mapping = {
+            "Chrome": home / "Library" / "Application Support" / "Google" / "Chrome",
+            "Яндекс": home / "Library" / "Application Support" / "Yandex" / "YandexBrowser",
+            "Brave": home / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser",
+            "Edge": home / "Library" / "Application Support" / "Microsoft Edge",
+            "Firefox": home / "Library" / "Application Support" / "Firefox" / "Profiles",
+            "Safari": home / "Library" / "Containers" / "com.apple.Safari" / "Data" / "Library" / "Cookies",
+        }
+        return mapping.get(name)
+
+    if IS_WIN:
+        local = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        roaming = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        mapping = {
+            "Chrome": local / "Google" / "Chrome" / "User Data",
+            "Яндекс": local / "Yandex" / "YandexBrowser" / "User Data",
+            "Edge": local / "Microsoft" / "Edge" / "User Data",
+            "Brave": local / "BraveSoftware" / "Brave-Browser" / "User Data",
+            "Firefox": roaming / "Mozilla" / "Firefox" / "Profiles",
+        }
+        return mapping.get(name)
+
+    return None
+
+
+def get_yt_dlp_browser_spec(name: str) -> str | None:
+    """Возвращает аргумент для --cookies-from-browser (включая Яндекс Браузер на Chromium)."""
+    if name == "Яндекс":
+        data_dir = get_browser_data_dir("Яндекс")
+        if data_dir:
+            return f"chrome:{data_dir}"
+        return None
     mapping = {
-        "Chrome": home / "Library" / "Application Support" / "Google" / "Chrome",
-        "Brave": home / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser",
-        "Edge": home / "Library" / "Application Support" / "Microsoft Edge",
-        "Firefox": home / "Library" / "Application Support" / "Firefox" / "Profiles",
-        "Safari": home / "Library" / "Containers" / "com.apple.Safari" / "Data" / "Library" / "Cookies",
+        "Chrome": "chrome",
+        "Safari": "safari",
+        "Firefox": "firefox",
+        "Edge": "edge",
+        "Brave": "brave",
     }
     return mapping.get(name)
 
@@ -25,17 +63,16 @@ def get_mac_browser_data_dir(name: str) -> Path | None:
 def check_browser_cookies_access(name: str) -> str:
     """
     Проверяет доступ к папке cookies браузера из главного процесса приложения.
-    На macOS обращение из главного процесса само вызывает системный запрос разрешения
+    На macOS обращение из главного процесса вызывает системный запрос разрешения
     (если ОС его поддерживает), либо возвращает 'permission_denied'.
     Возвращает: 'ok' | 'permission_denied' | 'not_found'
     """
-    if not IS_MAC or name not in SUPPORTED_BROWSERS:
+    if not IS_MAC or name not in ALL_KNOWN_BROWSERS:
         return "ok"
-    data_dir = get_mac_browser_data_dir(name)
+    data_dir = get_browser_data_dir(name)
     if not data_dir:
         return "ok"
     try:
-        # Пробуем прочитать директорию из главного процесса .app
         with os.scandir(data_dir) as it:
             next(it, None)
         return "ok"
@@ -52,6 +89,7 @@ def is_browser_installed(name: str) -> bool:
     if IS_MAC:
         mac_paths = {
             "Chrome": "/Applications/Google Chrome.app",
+            "Яндекс": "/Applications/Yandex.app",
             "Safari": "/Applications/Safari.app",
             "Firefox": "/Applications/Firefox.app",
             "Edge": "/Applications/Microsoft Edge.app",
@@ -61,29 +99,35 @@ def is_browser_installed(name: str) -> bool:
         return bool(p and os.path.exists(p))
 
     if IS_WIN:
-        pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
-        pf86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
-        local = os.environ.get("LOCALAPPDATA", "")
+        pf = Path(os.environ.get("PROGRAMFILES") or r"C:\Program Files")
+        pf86 = Path(os.environ.get("PROGRAMFILES(X86)") or r"C:\Program Files (x86)")
+        local = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
         win_paths = {
             "Chrome": [
-                os.path.join(pf, r"Google\Chrome\Application\chrome.exe"),
-                os.path.join(pf86, r"Google\Chrome\Application\chrome.exe"),
-                os.path.join(local, r"Google\Chrome\Application\chrome.exe"),
+                pf / "Google" / "Chrome" / "Application" / "chrome.exe",
+                pf86 / "Google" / "Chrome" / "Application" / "chrome.exe",
+                local / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ],
+            "Яндекс": [
+                local / "Yandex" / "YandexBrowser" / "Application" / "browser.exe",
+                pf / "Yandex" / "YandexBrowser" / "Application" / "browser.exe",
+                pf86 / "Yandex" / "YandexBrowser" / "Application" / "browser.exe",
             ],
             "Edge": [
-                os.path.join(pf86, r"Microsoft\Edge\Application\msedge.exe"),
-                os.path.join(pf, r"Microsoft\Edge\Application\msedge.exe"),
+                pf86 / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                pf / "Microsoft" / "Edge" / "Application" / "msedge.exe",
             ],
             "Firefox": [
-                os.path.join(pf, r"Mozilla Firefox\firefox.exe"),
-                os.path.join(pf86, r"Mozilla Firefox\firefox.exe"),
+                pf / "Mozilla Firefox" / "firefox.exe",
+                pf86 / "Mozilla Firefox" / "firefox.exe",
             ],
             "Brave": [
-                os.path.join(pf, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
-                os.path.join(local, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                pf / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+                pf86 / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+                local / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
             ],
         }
-        return any(p and os.path.exists(p) for p in win_paths.get(name, []))
+        return any(p.exists() for p in win_paths.get(name, []))
 
     return False
 
@@ -100,6 +144,7 @@ def _detect_os_default_browser() -> str | None:
         )
         bundle_map = {
             "com.google.chrome": "Chrome",
+            "ru.yandex.desktop.yandex-browser": "Яндекс",
             "com.apple.safari": "Safari",
             "org.mozilla.firefox": "Firefox",
             "com.microsoft.edgemac": "Edge",
@@ -128,6 +173,8 @@ def _detect_os_default_browser() -> str | None:
                 r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
             ) as key:
                 prog_id = str(winreg.QueryValueEx(key, "ProgId")[0]).lower()
+            if "yandex" in prog_id:
+                return "Яндекс"
             if "chrome" in prog_id:
                 return "Chrome"
             if "edge" in prog_id:
@@ -146,15 +193,15 @@ def _detect_os_default_browser() -> str | None:
 def detect_default_cookies_mode() -> str:
     """
     Автоматически выбирает браузер для cookies:
-    1. Сначала системный браузер по умолчанию (если он поддерживается и установлен).
-    2. Иначе — первый найденный установленный браузер.
-    3. Если ни одного нет — «Выкл» (приложение не сломается).
+    1. Системный браузер по умолчанию (если он поддерживается и установлен).
+    2. Первый найденный установленный браузер.
+    3. Если ни одного нет — «Выкл».
     """
     os_default = _detect_os_default_browser()
     if os_default and is_browser_installed(os_default):
         return os_default
 
-    for candidate in ("Chrome", "Firefox", "Edge", "Brave", "Safari"):
+    for candidate in SUPPORTED_BROWSERS:
         if is_browser_installed(candidate):
             return candidate
 
@@ -196,9 +243,10 @@ class AppConfig:
                 self.data = defaults
                 self.save()
 
-        # Если в конфиге записан браузер, которого нет на этом ПК — автоподбор
         saved_browser = defaults.get("cookies_mode", "Выкл")
-        if saved_browser in SUPPORTED_BROWSERS and not is_browser_installed(saved_browser):
+        if saved_browser in ALL_KNOWN_BROWSERS and (
+            saved_browser not in SUPPORTED_BROWSERS or not is_browser_installed(saved_browser)
+        ):
             defaults["cookies_mode"] = detect_default_cookies_mode()
 
         return defaults

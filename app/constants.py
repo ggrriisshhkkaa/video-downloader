@@ -4,8 +4,8 @@ from pathlib import Path
 
 APP_NAME = "Video Downloader"
 APP_ID = "VideoDownloader"
-APP_VERSION = "3.0.0"
-APP_VERSION_DISPLAY = "3.0"
+APP_VERSION = "3.1.0"
+APP_VERSION_DISPLAY = "3.1"
 APP_AUTHOR = "гришка ✿"
 
 # Адрес GitHub-репозитория для автообновления приложения и отправки баг-репортов
@@ -15,7 +15,10 @@ GITHUB_REPO = "ggrriisshhkkaa/video-downloader"
 MAC_BG = ("#ECECF0", "#1C1C1E")
 MAC_PANEL = ("#FBFBFD", "#2C2C2E")
 MAC_CONTROL = ("#E2E2E8", "#2C2C2E")
-MAC_HOVER = ("#D6D6DE", "#3A3A3C")
+MAC_FIELD = ("#E2E2E8", "#3A3A3C")       # Контролы внутри карточек MAC_PANEL (чётко видны в тёмной теме!)
+MAC_FIELD_BTN = ("#D2D2DC", "#4A4A4F")   # Кнопка-стрелка выпадающего списка внутри карточки
+MAC_SEG_TRACK = ("#E2E2E8", "#1C1C1E")   # Утопленный трек сегмент-кнопки внутри карточки
+MAC_HOVER = ("#D6D6DE", "#48484D")
 MAC_BLUE = ("#007AFF", "#0A84FF")
 MAC_BLUE_HOVER = ("#0062CC", "#0066CC")
 MAC_GREEN = ("#28CD41", "#32D74B")
@@ -23,7 +26,7 @@ MAC_RED = ("#FF3B30", "#FF453A")
 MAC_TEXT_MAIN = ("#1D1D1F", "#FFFFFF")
 MAC_TEXT_SUB = ("#636366", "#98989D")
 MAC_BORDER = ("#D2D2D9", "#3A3A3C")
-MAC_SEP = ("#D5D5DC", "#2C2C2E")
+MAC_SEP = ("#D5D5DC", "#3A3A3C")
 MAC_SCROLLBAR = ("#C2C2CA", "#48484A")
 
 # Кроссплатформенные шрифты
@@ -69,8 +72,16 @@ def get_bin_dir() -> Path:
 
 
 def get_subprocess_kwargs() -> dict:
-    """Безопасные параметры subprocess (на Windows скрывает чёрное окно консоли)."""
-    kwargs: dict = {}
+    """
+    Безопасные параметры subprocess:
+    - На Windows скрывает чёрное окно консоли (CREATE_NO_WINDOW).
+    - Принудительно включает UTF-8 (PYTHONUTF8=1 / PYTHONIOENCODING=utf-8),
+      чтобы кириллица в названиях видео и путях на русской Windows не превращалась в кракозябры.
+    """
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    kwargs: dict = {"env": env}
     if IS_WIN:
         kwargs["creationflags"] = getattr(
             __import__("subprocess"), "CREATE_NO_WINDOW", 0x08000000

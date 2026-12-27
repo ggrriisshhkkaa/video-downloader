@@ -46,8 +46,8 @@ jobs:
             --collect-all customtkinter \
             --collect-all certifi \
             main.py
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 3.0" "dist/Video Downloader.app/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 3.0.0" "dist/Video Downloader.app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 3.0.0" "dist/Video Downloader.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 3.1" "dist/Video Downloader.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 3.1.0" "dist/Video Downloader.app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 3.1.0" "dist/Video Downloader.app/Contents/Info.plist"
           cd dist
           ditto -c -k --sequesterRsrc --keepParent "Video Downloader.app" "VideoDownloader-macOS-${{ matrix.arch }}.zip"
 
@@ -72,6 +72,29 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Smoke test on native Windows
+        shell: pwsh
+        run: |
+          @'
+          import app.constants as C
+          from app.config import AppConfig, SUPPORTED_BROWSERS
+          from app.binaries import BinaryManager
+          from app.downloader import diagnose_download_error
+          from app.updater import _select_platform_asset
+          import app.ui  # verify UI module imports cleanly on Windows
+
+          assert C.IS_WIN and "Safari" not in SUPPORTED_BROWSERS and "Яндекс" in SUPPORTED_BROWSERS
+          kw = C.get_subprocess_kwargs()
+          assert kw.get("creationflags", 0) != 0 and kw["env"]["PYTHONUTF8"] == "1"
+          cfg = AppConfig()
+          bm = BinaryManager()
+          assert "yt-dlp" in bm.missing_components()
+          diag = diagnose_download_error("ERROR: Could not copy Chrome cookie database", "Chrome", True)
+          assert diag.action == "retry" and "Закройте" in diag.details
+          assert _select_platform_asset([{"name": "VideoDownloader-Windows-x64.exe", "browser_download_url": "https://example/win.exe"}]) == ("https://example/win.exe", "VideoDownloader-Windows-x64.exe")
+          print("Native Windows smoke test OK")
+          '@ | python -
 
       - name: Build Windows .exe
         run: |

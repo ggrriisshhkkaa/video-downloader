@@ -11,6 +11,7 @@ import customtkinter as ctk
 
 from app.binaries import BinaryManager
 from app.config import (
+    ALL_KNOWN_BROWSERS,
     SUPPORTED_BROWSERS,
     AppConfig,
     check_browser_cookies_access,
@@ -31,17 +32,27 @@ from app.constants import (
     MAC_BLUE_HOVER,
     MAC_BORDER,
     MAC_CONTROL,
+    MAC_FIELD,
+    MAC_FIELD_BTN,
     MAC_GREEN,
     MAC_HOVER,
     MAC_PANEL,
     MAC_RED,
     MAC_SCROLLBAR,
+    MAC_SEG_TRACK,
     MAC_SEP,
     MAC_TEXT_MAIN,
     MAC_TEXT_SUB,
     get_resource_path,
 )
-from app.downloader import DownloadEngine, VideoDownloadTask, terminate_process
+from app.downloader import (
+    DownloadEngine,
+    ErrorDiagnosis,
+    VideoDownloadTask,
+    check_search_preview_url,
+    extract_clean_url,
+    terminate_process,
+)
 from app.updater import (
     AppUpdateInfo,
     can_self_replace,
@@ -74,6 +85,44 @@ def sync_segmented_colors(seg: ctk.CTkSegmentedButton) -> None:
         pass
 
 
+def _apply_window_icon(win: tk.Misc) -> None:
+    """Устанавливает объёмную иконку цветочка ✿ (включая Windows, где CTk перебивает иконку через 200ms)."""
+    try:
+        is_dark = ctk.get_appearance_mode().lower() == "dark"
+        if IS_WIN:
+            ico_name = "assets/icon.ico" if is_dark else "assets/icon_light.ico"
+            ico_path = get_resource_path(ico_name)
+            if ico_path.is_file():
+                win.iconbitmap(str(ico_path))  # type: ignore[attr-defined]
+                return
+        png_name = "assets/icon_dark.png" if is_dark else "assets/icon_light.png"
+        png_path = get_resource_path(png_name)
+        if not png_path.is_file():
+            png_path = get_resource_path("assets/icon.png")
+        if png_path.is_file():
+            img = tk.PhotoImage(file=str(png_path))
+            setattr(win, "_app_icon", img)
+            win.iconphoto(True, img)  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+def _position_and_show_dialog(dialog: ctk.CTkToplevel, parent: tk.Misc, width: int, height: int) -> None:
+    """Показывает диалог плавно (без мигания 200x200) ровно по центру родительского окна."""
+    dialog.update_idletasks()
+    # На Windows с масштабированием DPI (125%/150%) автоматически добавляем высоту, чтобы ничего не обрезалось
+    final_h = max(height, dialog.winfo_reqheight() + 12)
+    px = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+    py = max(40, parent.winfo_rooty() + (parent.winfo_height() - final_h) // 2)
+    dialog.geometry(f"{width}x{final_h}+{px}+{py}")
+    dialog.update_idletasks()
+    dialog.deiconify()
+    dialog.lift()
+    dialog.focus_force()
+    if IS_WIN:
+        dialog.after(250, lambda: _apply_window_icon(dialog))
+
+
 class MacPermissionDialog(ctk.CTkToplevel):
     """Минималистичное окно помощи, если macOS заблокировала доступ к cookies браузера."""
 
@@ -84,19 +133,15 @@ class MacPermissionDialog(ctk.CTkToplevel):
         on_retry,
     ) -> None:
         super().__init__(parent)
+        self.withdraw()
         self.parent = parent
         self.on_retry = on_retry
 
         self.title("Доступ к cookies")
         self.resizable(False, False)
         self.configure(fg_color=MAC_BG)
-        self.transient(parent)
-
-        width, height = 360, 245
-        self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width() - width) // 2
-        py = parent.winfo_y() + (parent.winfo_height() - height) // 2
-        self.geometry(f"{width}x{height}+{max(px, 40)}+{max(py, 40)}")
+        if not IS_MAC:
+            self.transient(parent)
 
         card = ctk.CTkFrame(
             self,
@@ -118,9 +163,9 @@ class MacPermissionDialog(ctk.CTkToplevel):
         ctk.CTkLabel(
             card,
             text=(
-                "Для YouTube нужны cookies браузера, но macOS скрыла их от нового .app.\n"
+                "Для YouTube нужны cookies браузера, но macOS скрыла их от приложения.\n"
                 "Добавьте Video Downloader в «Доступ к диску» один раз и перезапустите "
-                "(или выберите файл cookies.txt)."
+                "(или выберите другой браузер в Настройках)."
             ),
             font=FONT_SMALL,
             text_color=MAC_TEXT_SUB,
@@ -146,38 +191,36 @@ class MacPermissionDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             btn_row,
-            text="Выбрать cookies.txt",
+            text="Настройки браузера",
             height=28,
             corner_radius=8,
             font=FONT_SMALL,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_FIELD,
             hover_color=MAC_HOVER,
             text_color=MAC_TEXT_MAIN,
-            command=self._pick_cookies_file,
+            command=self._open_settings,
         ).pack(side="left", fill="x", expand=True)
 
         ctk.CTkButton(
             btn_row,
             text="Повторить",
             height=28,
-            width=90,
+            width=92,
             corner_radius=8,
             font=FONT_SMALL,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_FIELD,
             hover_color=MAC_HOVER,
             text_color=MAC_TEXT_MAIN,
             command=self._retry,
         ).pack(side="right", padx=(8, 0))
 
-        self.after(50, self._safe_grab)
-        self.focus_force()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda e: self._on_close())
+        _position_and_show_dialog(self, parent, 360, 250)
 
-    def _safe_grab(self) -> None:
-        try:
-            if self.winfo_exists():
-                self.grab_set()
-        except tk.TclError:
-            pass
+    def _on_close(self) -> None:
+        self.parent._permission_dialog = None
+        self.destroy()
 
     def _open_macos_privacy(self) -> None:
         try:
@@ -188,15 +231,12 @@ class MacPermissionDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
-    def _pick_cookies_file(self) -> None:
-        self.destroy()
-        self.parent.cookies_menu.set("Файл...")
-        self.parent.on_cookies_mode_change("Файл...")
-        if self.parent.cookies_mode == "Файл...":
-            self.on_retry()
+    def _open_settings(self) -> None:
+        self._on_close()
+        self.parent.open_settings()
 
     def _retry(self) -> None:
-        self.destroy()
+        self._on_close()
         self.on_retry()
 
 
@@ -210,6 +250,7 @@ class UpdateDialog(ctk.CTkToplevel):
         on_restart_required,
     ) -> None:
         super().__init__(parent)
+        self.withdraw()
         self.parent = parent
         self.info = info
         self.on_restart_required = on_restart_required
@@ -218,13 +259,8 @@ class UpdateDialog(ctk.CTkToplevel):
         self.title("Обновление")
         self.resizable(False, False)
         self.configure(fg_color=MAC_BG)
-        self.transient(parent)
-
-        width, height = 340, 155
-        self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width() - width) // 2
-        py = parent.winfo_y() + (parent.winfo_height() - height) // 2
-        self.geometry(f"{width}x{height}+{max(px, 40)}+{max(py, 40)}")
+        if not IS_MAC:
+            self.transient(parent)
 
         card = ctk.CTkFrame(
             self,
@@ -255,7 +291,7 @@ class UpdateDialog(ctk.CTkToplevel):
 
         self.progress = ctk.CTkProgressBar(
             card,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_SEG_TRACK,
             progress_color=MAC_BLUE,
             height=4,
             corner_radius=2,
@@ -272,10 +308,10 @@ class UpdateDialog(ctk.CTkToplevel):
             width=84,
             corner_radius=8,
             font=FONT_SMALL,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_FIELD,
             hover_color=MAC_HOVER,
             text_color=MAC_TEXT_MAIN,
-            command=self.destroy,
+            command=self._on_close,
         )
         self.later_btn.pack(side="left")
 
@@ -297,15 +333,13 @@ class UpdateDialog(ctk.CTkToplevel):
         )
         self.update_btn.pack(side="right", fill="x", expand=True, padx=(8, 0))
 
-        self.after(50, self._safe_grab)
-        self.focus_force()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda e: self._on_close())
+        _position_and_show_dialog(self, parent, 340, 178)
 
-    def _safe_grab(self) -> None:
-        try:
-            if self.winfo_exists():
-                self.grab_set()
-        except tk.TclError:
-            pass
+    def _on_close(self) -> None:
+        self.parent._update_dialog = None
+        self.destroy()
 
     def _start_update(self) -> None:
         if self._downloading:
@@ -325,7 +359,7 @@ class UpdateDialog(ctk.CTkToplevel):
                     self.after(0, lambda: self.sub_lbl.configure(text=msg))
                     self.after(300, self.on_restart_required)
                 else:
-                    self.after(0, self.destroy)
+                    self.after(0, self._on_close)
             except Exception as e:
                 self.after(0, lambda err=str(e): self._on_error(err))
 
@@ -346,25 +380,23 @@ class UpdateDialog(ctk.CTkToplevel):
 
 
 class SettingsDialog(ctk.CTkToplevel):
-    """Окно «Настройки и О приложении»."""
+    """Окно «Настройки и О приложении»: тема, автозагрузка, cookies, обновления, о программе."""
 
     def __init__(self, parent: "VideoDownloaderApp") -> None:
         super().__init__(parent)
+        self.withdraw()
         self.parent = parent
         self._checking = False
 
         self.title("Настройки")
         self.resizable(False, False)
         self.configure(fg_color=MAC_BG)
-        self.transient(parent)
+        # Не вызываем transient на macOS: из-за бага Tk/Aqua transient-окна
+        # перескакивают между рабочими столами (Spaces) и исчезают.
+        if not IS_MAC:
+            self.transient(parent)
 
-        width, height = 350, 358
-        self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width() - width) // 2
-        py = parent.winfo_y() + (parent.winfo_height() - height) // 2
-        self.geometry(f"{width}x{height}+{max(px, 40)}+{max(py, 40)}")
-
-        # Секция: Тема оформления
+        # 1. Тема оформления
         theme_card = ctk.CTkFrame(
             self, fg_color=MAC_PANEL, corner_radius=12, border_width=1, border_color=MAC_BORDER
         )
@@ -385,10 +417,10 @@ class SettingsDialog(ctk.CTkToplevel):
             theme_card,
             values=["Системная", "Тёмная", "Светлая"],
             font=FONT_SMALL,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_SEG_TRACK,
             selected_color=MAC_BLUE,
             selected_hover_color=MAC_BLUE_HOVER,
-            unselected_color=MAC_CONTROL,
+            unselected_color=MAC_SEG_TRACK,
             unselected_hover_color=MAC_HOVER,
             text_color=MAC_TEXT_MAIN,
             command=self._on_theme_change,
@@ -397,7 +429,85 @@ class SettingsDialog(ctk.CTkToplevel):
         self.theme_seg.pack(fill="x", padx=12, pady=(0, 12))
         sync_segmented_colors(self.theme_seg)
 
-        # Секция: Обновления всех компонентов и приложения
+        # 2. Загрузки и Cookies (YouTube)
+        dl_card = ctk.CTkFrame(
+            self, fg_color=MAC_PANEL, corner_radius=12, border_width=1, border_color=MAC_BORDER
+        )
+        dl_card.pack(fill="x", padx=14, pady=(0, 8))
+
+        auto_row = ctk.CTkFrame(dl_card, fg_color="transparent")
+        auto_row.pack(fill="x", padx=12, pady=(10, 8))
+
+        ctk.CTkLabel(
+            auto_row,
+            text="Автозагрузка при добавлении",
+            font=FONT_SMALL,
+            text_color=MAC_TEXT_MAIN,
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+
+        self.auto_check = ctk.CTkCheckBox(
+            auto_row,
+            text="",
+            width=22,
+            height=22,
+            checkbox_width=20,
+            checkbox_height=20,
+            corner_radius=6,
+            border_width=2,
+            border_color=("#AEAEB2", "#636366"),
+            fg_color=MAC_BLUE,
+            hover_color=MAC_BLUE_HOVER,
+            checkmark_color="#FFFFFF",
+            variable=parent.auto_download_var,
+            command=parent.on_auto_download_changed,
+        )
+        self.auto_check.pack(side="right")
+
+        ctk.CTkFrame(dl_card, height=1, fg_color=MAC_SEP).pack(fill="x", padx=12, pady=(0, 8))
+
+        cookies_row = ctk.CTkFrame(dl_card, fg_color="transparent")
+        cookies_row.pack(fill="x", padx=12, pady=(0, 4))
+
+        ctk.CTkLabel(
+            cookies_row,
+            text="Браузер (YouTube):",
+            font=FONT_SMALL,
+            text_color=MAC_TEXT_MAIN,
+            anchor="w",
+        ).pack(side="left")
+
+        browser_choices = list(SUPPORTED_BROWSERS) + ["Файл...", "Выкл"]
+        self.cookies_menu = ctk.CTkOptionMenu(
+            cookies_row,
+            values=browser_choices,
+            height=28,
+            width=138,
+            corner_radius=8,
+            font=FONT_SMALL,
+            fg_color=MAC_FIELD,
+            button_color=MAC_FIELD_BTN,
+            button_hover_color=MAC_BLUE,
+            dropdown_fg_color=MAC_PANEL,
+            dropdown_hover_color=MAC_BLUE,
+            text_color=MAC_TEXT_MAIN,
+            command=self._on_cookies_change,
+        )
+        self.cookies_menu.set(parent.cookies_mode if parent.cookies_mode in browser_choices else "Выкл")
+        self.cookies_menu.pack(side="right")
+
+        self.cookies_hint = ctk.CTkLabel(
+            dl_card,
+            text=self._cookies_hint_text(),
+            font=FONT_SMALL,
+            text_color=MAC_TEXT_SUB,
+            anchor="w",
+            justify="left",
+            wraplength=310,
+        )
+        self.cookies_hint.pack(fill="x", padx=12, pady=(2, 10))
+
+        # 3. Обновления всех компонентов и приложения
         upd_card = ctk.CTkFrame(
             self, fg_color=MAC_PANEL, corner_radius=12, border_width=1, border_color=MAC_BORDER
         )
@@ -406,7 +516,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.check_btn = ctk.CTkButton(
             upd_card,
             text="Проверить обновления",
-            height=32,
+            height=30,
             corner_radius=8,
             font=FONT_SMALL,
             fg_color=MAC_BLUE,
@@ -414,7 +524,7 @@ class SettingsDialog(ctk.CTkToplevel):
             text_color="#FFFFFF",
             command=self._check_all_updates,
         )
-        self.check_btn.pack(fill="x", padx=12, pady=(12, 6))
+        self.check_btn.pack(fill="x", padx=12, pady=(10, 6))
 
         self.status_lbl = ctk.CTkLabel(
             upd_card,
@@ -423,11 +533,11 @@ class SettingsDialog(ctk.CTkToplevel):
             text_color=MAC_TEXT_SUB,
             anchor="w",
             justify="left",
-            wraplength=296,
+            wraplength=310,
         )
         self.status_lbl.pack(fill="x", padx=12, pady=(0, 10))
 
-        # Секция: О приложении (автор, версия 3.0 и кнопка баг-репорта)
+        # 4. О приложении (автор, версия 3.0 и кнопка баг-репорта)
         about_frame = ctk.CTkFrame(self, fg_color="transparent")
         about_frame.pack(side="bottom", fill="x", padx=16, pady=(4, 12))
 
@@ -443,12 +553,12 @@ class SettingsDialog(ctk.CTkToplevel):
             text=f"Идея и контроль: {APP_AUTHOR}",
             font=FONT_SMALL,
             text_color=MAC_TEXT_SUB,
-        ).pack(pady=(2, 6))
+        ).pack(pady=(2, 4))
 
         ctk.CTkButton(
             about_frame,
             text="Сообщить об ошибке (GitHub)",
-            height=26,
+            height=24,
             corner_radius=8,
             font=FONT_SMALL,
             fg_color="transparent",
@@ -459,7 +569,20 @@ class SettingsDialog(ctk.CTkToplevel):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda e: self._on_close())
-        self.focus_force()
+        _position_and_show_dialog(self, parent, 364, 495)
+
+    def _cookies_hint_text(self) -> str:
+        if self.parent.cookies_mode == "Файл..." and self.parent.cookies_file_path:
+            return (
+                f"Файл: {os.path.basename(self.parent.cookies_file_path)[:30]} "
+                "(из расширения Get cookies.txt LOCALLY)."
+            )
+        return "Выберите браузер, в котором вы вошли в YouTube (определяется автоматически)."
+
+    def _on_cookies_change(self, choice: str) -> None:
+        self.parent.on_cookies_mode_change(choice)
+        self.cookies_menu.set(self.parent.cookies_mode)
+        self.cookies_hint.configure(text=self._cookies_hint_text())
 
     def _open_bug_report(self) -> None:
         if not GITHUB_REPO or "/" not in GITHUB_REPO:
@@ -529,12 +652,14 @@ class VideoDownloaderApp(ctk.CTk):
     def __init__(self) -> None:
         self.config_store = AppConfig()
         saved_theme = str(self.config_store.get("theme", "system"))
-        ctk.set_appearance_mode(saved_theme if saved_theme in ("system", "dark", "light") else "system")
+        ctk.set_appearance_mode(
+            saved_theme if saved_theme in ("system", "dark", "light") else "system"
+        )
 
         super().__init__()
+        self.withdraw()
 
         self.title(APP_NAME)
-        # Точные исходные размеры окна
         self.geometry("420x600")
         self.minsize(400, 500)
         self.configure(fg_color=MAC_BG)
@@ -547,6 +672,8 @@ class VideoDownloaderApp(ctk.CTk):
         self._next_task_id = 0
         self._components_ready = False
         self._settings_dialog: SettingsDialog | None = None
+        self._update_dialog: UpdateDialog | None = None
+        self._permission_dialog: MacPermissionDialog | None = None
 
         self.download_dir: str = str(self.config_store.get("download_dir"))
         self.cookies_mode: str = str(self.config_store.get("cookies_mode", "Выкл"))
@@ -561,27 +688,16 @@ class VideoDownloaderApp(ctk.CTk):
         self.bind_hotkeys()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # Проверка компонентов и фоновые обновления
+        self.update_idletasks()
+        self.deiconify()
+        if IS_WIN:
+            # Перебиваем дефолтную иконку CustomTkinter, которую CTk ставит через after(200)
+            self.after(250, self._apply_app_icon)
         self.after(150, self._startup_checks)
 
     def _apply_app_icon(self) -> None:
         """Устанавливает объёмную иконку цветочка ✿ под текущую тему (Светлая / Тёмная)."""
-        try:
-            is_dark = ctk.get_appearance_mode().lower() == "dark"
-            if IS_WIN:
-                ico_name = "assets/icon.ico" if is_dark else "assets/icon_light.ico"
-                ico_path = get_resource_path(ico_name)
-                if ico_path.is_file():
-                    self.iconbitmap(str(ico_path))
-            png_name = "assets/icon_dark.png" if is_dark else "assets/icon_light.png"
-            png_path = get_resource_path(png_name)
-            if not png_path.is_file():
-                png_path = get_resource_path("assets/icon.png")
-            if png_path.is_file():
-                self._app_icon = tk.PhotoImage(file=str(png_path))
-                self.iconphoto(True, self._app_icon)
-        except Exception:
-            pass
+        _apply_window_icon(self)
 
     # --- Верхнее системное меню (Настройки / О приложении) ---
 
@@ -623,18 +739,35 @@ class VideoDownloaderApp(ctk.CTk):
 
     def open_settings(self, event=None) -> None:
         if self._settings_dialog and self._settings_dialog.winfo_exists():
-            self._settings_dialog.focus_force()
+            self._settings_dialog.deiconify()
             self._settings_dialog.lift()
+            self._settings_dialog.focus_force()
             return
         self._settings_dialog = SettingsDialog(self)
+
+    def _open_permission_dialog(self, browser_name: str, task_id: int) -> None:
+        if self._permission_dialog and self._permission_dialog.winfo_exists():
+            self._permission_dialog.deiconify()
+            self._permission_dialog.lift()
+            self._permission_dialog.focus_force()
+            return
+        self._permission_dialog = MacPermissionDialog(
+            self,
+            browser_name,
+            on_retry=lambda tid=task_id: self.start_task(tid),
+        )
 
     def apply_theme(self, mode: str) -> None:
         if mode not in ("system", "dark", "light"):
             mode = "system"
         self.config_store.set("theme", mode)
         ctk.set_appearance_mode(mode)
-        self.after(20, self._refresh_segmented_buttons)
-        self.after(30, self._apply_app_icon)
+
+        def _post_theme() -> None:
+            self._refresh_segmented_buttons()
+            self._apply_app_icon()
+
+        self.after(20, _post_theme)
 
     def _refresh_segmented_buttons(self) -> None:
         sync_segmented_colors(self.quality_seg)
@@ -692,6 +825,13 @@ class VideoDownloaderApp(ctk.CTk):
         if self.setup_banner.winfo_ismapped():
             self.setup_banner.pack_forget()
 
+    def _start_queued_tasks_if_auto(self) -> None:
+        if not (self._components_ready and self.auto_download_var.get()):
+            return
+        for tid, task in list(self.tasks.items()):
+            if task.status == "В очереди" and not task.is_cancelled:
+                self.start_task(tid)
+
     def _install_components_worker(self) -> None:
         def _on_progress(text: str, frac: float) -> None:
             self._safe_config(self.setup_label, text=text)
@@ -709,13 +849,12 @@ class VideoDownloaderApp(ctk.CTk):
             )
         else:
             self.after(500, self._hide_setup_banner)
-            self.after(600, self._start_background_updates)
+            self.after(550, self._start_queued_tasks_if_auto)
+            self.after(650, self._start_background_updates)
 
     def _start_background_updates(self) -> None:
         def _worker() -> None:
-            # 1. Тихое обновление yt-dlp (без перезапуска)
             self.binaries.update_yt_dlp_silently(self.config_store)
-            # 2. Проверка новой версии самого приложения на GitHub Releases
             update_info = check_app_update()
             if update_info:
                 self.after(0, lambda info=update_info: self._show_update_dialog(info))
@@ -725,7 +864,11 @@ class VideoDownloaderApp(ctk.CTk):
     def _show_update_dialog(self, info: AppUpdateInfo) -> None:
         if not self.winfo_exists():
             return
-        UpdateDialog(self, info, on_restart_required=self._on_close)
+        if self._update_dialog and self._update_dialog.winfo_exists():
+            self._update_dialog.focus_force()
+            self._update_dialog.lift()
+            return
+        self._update_dialog = UpdateDialog(self, info, on_restart_required=self._on_close)
 
     # --- Файловая система и горячие клавиши ---
 
@@ -740,6 +883,7 @@ class VideoDownloaderApp(ctk.CTk):
         mod = "Command" if IS_MAC else "Control"
         self.bind_all(f"<{mod}-Key>", self.handle_command_hotkey)
         self.bind_all(f"<{mod}-comma>", self.open_settings)
+        self.bind_all(f"<{mod}-cyrillic_be>", self.open_settings)
         self.url_entry.bind(f"<{mod}-Key>", self.handle_command_hotkey)
         if hasattr(self.url_entry, "_entry"):
             self.url_entry._entry.bind(f"<{mod}-Key>", self.handle_command_hotkey)
@@ -759,14 +903,34 @@ class VideoDownloaderApp(ctk.CTk):
         return "break"
 
     def handle_command_hotkey(self, event):
+        # Не перехватываем горячие клавиши, если фокус в текстовом логе или в дочернем диалоге
+        focused = self.focus_get()
+        if focused is not None:
+            if focused.winfo_toplevel() is not self:
+                return None
+            if isinstance(focused, tk.Text):
+                return None
+
         char = getattr(event, "char", "")
         keysym = getattr(event, "keysym", "").lower()
+        keycode = getattr(event, "keycode", 0)
 
-        if char in ("v", "V", "м", "М") or keysym in ("v", "cyrillic_em"):
+        # Ctrl+V / Cmd+V (включая русскую раскладку и Windows control-код \x16 / VK_V=86)
+        if (
+            char in ("v", "V", "м", "М", "\x16")
+            or keysym in ("v", "cyrillic_em")
+            or (IS_WIN and keycode == 86)
+        ):
             return self.paste_url()
 
-        if char in ("a", "A", "ф", "Ф", "\x01") or keysym in ("a", "cyrillic_ef", "ef"):
+        # Ctrl+A / Cmd+A (включая русскую раскладку и Windows control-код \x01 / VK_A=65)
+        if (
+            char in ("a", "A", "ф", "Ф", "\x01")
+            or keysym in ("a", "cyrillic_ef", "ef")
+            or (IS_WIN and keycode == 65)
+        ):
             return self.select_all_url(event)
+        return None
 
     def paste_url(self):
         try:
@@ -779,6 +943,9 @@ class VideoDownloaderApp(ctk.CTk):
 
     # --- Настройки UI ---
 
+    def on_auto_download_changed(self) -> None:
+        self.config_store.set("auto_download", bool(self.auto_download_var.get()))
+
     def on_cookies_mode_change(self, choice: str) -> None:
         if choice == "Файл...":
             file_path = filedialog.askopenfilename(
@@ -790,26 +957,10 @@ class VideoDownloaderApp(ctk.CTk):
                 self.cookies_mode = "Файл..."
                 self.config_store.set("cookies_file_path", file_path, save=False)
                 self.config_store.set("cookies_mode", self.cookies_mode)
-                self._update_cookies_file_caption()
-            else:
-                self.cookies_menu.set(self.cookies_mode)
             return
 
         self.cookies_mode = choice
         self.config_store.set("cookies_mode", self.cookies_mode)
-        self._update_cookies_file_caption()
-
-    def _update_cookies_file_caption(self) -> None:
-        if self.cookies_mode == "Файл..." and self.cookies_file_path:
-            name = os.path.basename(self.cookies_file_path)
-            self.cookies_file_label.configure(text=f"Файл cookies: {name[:36]}")
-            if not self.cookies_file_label.winfo_ismapped():
-                self.cookies_file_label.pack(
-                    side="top", fill="x", padx=16, pady=(0, 6), before=self.separator
-                )
-        else:
-            if self.cookies_file_label.winfo_ismapped():
-                self.cookies_file_label.pack_forget()
 
     def select_video_mode(self) -> None:
         self.format_var.set("Видео")
@@ -860,20 +1011,6 @@ class VideoDownloaderApp(ctk.CTk):
             text_color="#FFFFFF" if active else MAC_TEXT_MAIN,
         )
 
-    def toggle_auto_download(self) -> None:
-        new_state = not self.auto_download_var.get()
-        self.auto_download_var.set(new_state)
-        self.config_store.set("auto_download", new_state)
-        self._update_auto_download_btn_visual()
-
-    def _update_auto_download_btn_visual(self) -> None:
-        active = self.auto_download_var.get()
-        self.auto_download_btn.configure(
-            fg_color=MAC_BLUE if active else MAC_CONTROL,
-            hover_color=MAC_BLUE_HOVER if active else MAC_HOVER,
-            text_color="#FFFFFF" if active else MAC_TEXT_MAIN,
-        )
-
     def choose_folder(self) -> None:
         folder = filedialog.askdirectory(
             title="Выберите папку для загрузок", initialdir=self.download_dir
@@ -883,7 +1020,7 @@ class VideoDownloaderApp(ctk.CTk):
             self.config_store.set("download_dir", folder)
             self.create_download_dir(self.download_dir)
 
-    # --- Построение интерфейса ---
+    # --- Построение главного окна (минималистичный чистый экран) ---
 
     def setup_ui(self) -> None:
         top_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -919,9 +1056,9 @@ class VideoDownloaderApp(ctk.CTk):
         )
         add_btn.pack(side="left", padx=(8, 0))
 
-        # Двухколоночная структура настроек
+        # Двухколоночная структура настроек (Видео / Аудио)
         settings_frame = ctk.CTkFrame(self, fg_color="transparent")
-        settings_frame.pack(side="top", fill="x", padx=16, pady=(0, 10))
+        settings_frame.pack(side="top", fill="x", padx=16, pady=(0, 8))
 
         left_col = ctk.CTkFrame(settings_frame, fg_color="transparent")
         left_col.pack(side="left", fill="both", expand=True, padx=(0, 6))
@@ -1031,55 +1168,6 @@ class VideoDownloaderApp(ctk.CTk):
 
         self._update_playlist_btn_visual()
 
-        # Строка Cookies + кнопка Автозагрузка
-        cookies_frame = ctk.CTkFrame(self, fg_color="transparent")
-        cookies_frame.pack(side="top", fill="x", padx=16, pady=(0, 8))
-
-        cookies_label = ctk.CTkLabel(
-            cookies_frame,
-            text="Cookies (YouTube):",
-            text_color=MAC_TEXT_SUB,
-            font=FONT_SMALL,
-        )
-        cookies_label.pack(side="left", padx=(0, 8))
-
-        self.cookies_menu = ctk.CTkOptionMenu(
-            cookies_frame,
-            values=["Chrome", "Safari", "Firefox", "Edge", "Brave", "Файл...", "Выкл"],
-            height=26,
-            width=120,
-            corner_radius=8,
-            font=FONT_SMALL,
-            fg_color=MAC_CONTROL,
-            button_color=MAC_HOVER,
-            button_hover_color=MAC_BLUE,
-            dropdown_fg_color=MAC_PANEL,
-            dropdown_hover_color=MAC_BLUE,
-            text_color=MAC_TEXT_MAIN,
-            command=self.on_cookies_mode_change,
-        )
-        self.cookies_menu.set(self.cookies_mode)
-        self.cookies_menu.pack(side="left")
-
-        self.auto_download_btn = ctk.CTkButton(
-            cookies_frame,
-            text="Автозагрузка",
-            height=26,
-            corner_radius=8,
-            font=FONT_SMALL,
-            fg_color=MAC_BLUE,
-            hover_color=MAC_BLUE_HOVER,
-            text_color="#FFFFFF",
-            command=self.toggle_auto_download,
-        )
-        self.auto_download_btn.pack(side="right", fill="x", expand=True, padx=(8, 0))
-        self._update_auto_download_btn_visual()
-
-        # Скрытая подпись для выбранного файла cookies.txt
-        self.cookies_file_label = ctk.CTkLabel(
-            self, text="", text_color=MAC_TEXT_SUB, font=FONT_SMALL, anchor="w"
-        )
-
         # Скрытый баннер первичной установки компонентов
         self.setup_banner = ctk.CTkFrame(
             self, fg_color=MAC_PANEL, corner_radius=10, border_width=1, border_color=MAC_BORDER
@@ -1094,7 +1182,7 @@ class VideoDownloaderApp(ctk.CTk):
         self.setup_label.pack(fill="x", padx=12, pady=(8, 4))
         self.setup_progress = ctk.CTkProgressBar(
             self.setup_banner,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_SEG_TRACK,
             progress_color=MAC_BLUE,
             height=4,
             corner_radius=2,
@@ -1104,8 +1192,6 @@ class VideoDownloaderApp(ctk.CTk):
 
         self.separator = ctk.CTkFrame(self, height=1, fg_color=MAC_SEP)
         self.separator.pack(fill="x", padx=16, pady=(4, 0))
-
-        self._update_cookies_file_caption()
 
         self.tasks_container = ctk.CTkScrollableFrame(
             self, fg_color="transparent", label_text="", scrollbar_button_color=MAC_SCROLLBAR
@@ -1162,13 +1248,10 @@ class VideoDownloaderApp(ctk.CTk):
     # --- Управление задачами ---
 
     def add_task(self) -> None:
-        url = self.url_entry.get().strip()
+        url = extract_clean_url(self.url_entry.get())
         if not url:
             self.focus()
             return
-
-        if not url.startswith(("http://", "https://")):
-            url = "https://" + url
 
         fmt = self.format_var.get()
         format_type = {"Видео": "video_audio", "MP3": "audio_mp3", "WAV": "audio_wav"}[fmt]
@@ -1229,7 +1312,7 @@ class VideoDownloaderApp(ctk.CTk):
 
         progress_bar = ctk.CTkProgressBar(
             progress_frame,
-            fg_color=MAC_CONTROL,
+            fg_color=MAC_SEG_TRACK,
             progress_color=MAC_BLUE,
             height=4,
             corner_radius=2,
@@ -1246,6 +1329,34 @@ class VideoDownloaderApp(ctk.CTk):
             anchor="e",
         )
         percent_label.pack(side="right", padx=(6, 0))
+
+        # Скрытый блок понятного объяснения ошибки + быстрое действие
+        error_box = ctk.CTkFrame(card, fg_color=MAC_BG, corner_radius=8)
+        error_title = ctk.CTkLabel(
+            error_box, text="", text_color=MAC_RED, font=FONT_SMALL, anchor="w"
+        )
+        error_title.pack(fill="x", padx=10, pady=(6, 1))
+        error_hint = ctk.CTkLabel(
+            error_box,
+            text="",
+            text_color=MAC_TEXT_SUB,
+            font=FONT_SMALL,
+            anchor="w",
+            justify="left",
+            wraplength=320,
+        )
+        error_hint.pack(fill="x", padx=10, pady=(0, 6))
+        error_action_btn = ctk.CTkButton(
+            error_box,
+            text="Открыть Настройки",
+            height=24,
+            corner_radius=6,
+            font=FONT_SMALL,
+            fg_color=MAC_BLUE,
+            hover_color=MAC_BLUE_HOVER,
+            text_color="#FFFFFF",
+            command=self.open_settings,
+        )
 
         log_text = ctk.CTkTextbox(
             card,
@@ -1341,6 +1452,10 @@ class VideoDownloaderApp(ctk.CTk):
             "status_label": status_label,
             "progress_bar": progress_bar,
             "percent_label": percent_label,
+            "error_box": error_box,
+            "error_title": error_title,
+            "error_hint": error_hint,
+            "error_action_btn": error_action_btn,
             "log_text": log_text,
             "log_visible": False,
             "start_btn": start_btn,
@@ -1349,6 +1464,39 @@ class VideoDownloaderApp(ctk.CTk):
         }
 
         self._bind_main_scroll(card, exclude_widgets=(playlist_frame, log_text))
+
+    def _show_card_error(self, task: VideoDownloadTask, diagnosis: ErrorDiagnosis) -> None:
+        def _render() -> None:
+            ui = task.ui_elements
+            box = ui.get("error_box")
+            if not box or not box.winfo_exists():
+                return
+            ui["error_title"].configure(text=diagnosis.title)
+            ui["error_hint"].configure(text=diagnosis.hint)
+            btn = ui["error_action_btn"]
+            if diagnosis.action == "open_settings":
+                btn.configure(text="Выбрать браузер в Настройках", command=self.open_settings)
+                if not btn.winfo_ismapped():
+                    btn.pack(fill="x", padx=10, pady=(0, 8))
+            elif diagnosis.action == "macos_permission":
+                btn.configure(
+                    text="Настроить доступ в macOS",
+                    command=lambda tid=task.id, b=self.cookies_mode: self._open_permission_dialog(b, tid),
+                )
+                if not btn.winfo_ismapped():
+                    btn.pack(fill="x", padx=10, pady=(0, 8))
+            else:
+                if btn.winfo_ismapped():
+                    btn.pack_forget()
+            if not box.winfo_ismapped():
+                box.pack(fill="x", padx=12, pady=(2, 4), before=ui["controls"])
+
+        self.after(0, _render)
+
+    def _hide_card_error(self, task: VideoDownloadTask) -> None:
+        box = task.ui_elements.get("error_box")
+        if box and box.winfo_exists() and box.winfo_ismapped():
+            box.pack_forget()
 
     def toggle_log(self, task_id: int) -> None:
         task = self.tasks.get(task_id)
@@ -1396,29 +1544,45 @@ class VideoDownloaderApp(ctk.CTk):
             )
             return
 
-        # На macOS проверяем доступ к cookies из главного процесса (вызывает системный запрос
-        # или сразу показывает 1-клик подсказку для YouTube, если macOS заблокировала папку браузера).
+        self._hide_card_error(task)
+
+        # Проверяем, не вставлена ли ссылка на превью из поиска Яндекса / Google
+        search_diag = check_search_preview_url(task.url)
+        if search_diag:
+            task.status = "Ошибка"
+            task.last_error = search_diag
+            task.add_log(f"{search_diag.title}. {search_diag.hint}")
+            ui["status_label"].configure(text="Ошибка", text_color=MAC_RED)
+            ui["progress_bar"].configure(progress_color=MAC_RED)
+            ui["percent_label"].configure(text_color=MAC_RED)
+            ui["start_btn"].configure(state="normal")
+            self._show_card_error(task, search_diag)
+            self.update_log_display(task)
+            return
+
         cookies_mode = self.cookies_mode
         cookies_file = self.cookies_file_path
         url_lower = task.url.lower()
         is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
-        if IS_MAC and cookies_mode in SUPPORTED_BROWSERS:
+        if IS_MAC and cookies_mode in ALL_KNOWN_BROWSERS:
             access = check_browser_cookies_access(cookies_mode)
             if access == "permission_denied":
                 if is_youtube:
-                    task.add_log(
-                        f"macOS заблокировала доступ к cookies {cookies_mode} (нужен «Доступ к диску»)."
+                    diag = ErrorDiagnosis(
+                        title=f"macOS блокирует cookies {cookies_mode}",
+                        hint="Откройте «Доступ к диску» для Video Downloader или выберите другой браузер в Настройках.",
+                        action="macos_permission",
                     )
-                    MacPermissionDialog(
-                        self,
-                        cookies_mode,
-                        on_retry=lambda tid=task_id: self.start_task(tid),
-                    )
+                    task.last_error = diag
+                    task.add_log(diag.title)
+                    self._show_card_error(task, diag)
+                    self._open_permission_dialog(cookies_mode, task_id)
                     return
                 cookies_mode = "Выкл"
 
         task.status = "Скачивание..."
         task.progress = 0.0
+        task.last_error = None
         task.downloaded_files.clear()
         ui["status_label"].configure(text=task.status, text_color=MAC_TEXT_SUB)
         ui["progress_bar"].configure(progress_color=MAC_BLUE)
@@ -1448,7 +1612,7 @@ class VideoDownloaderApp(ctk.CTk):
             self._safe_set(ui["progress_bar"], frac)
             self._safe_config(ui["percent_label"], text=pct_text)
 
-        def _on_done(success: bool) -> None:
+        def _on_done(success: bool, diagnosis: ErrorDiagnosis | None) -> None:
             if task.is_cancelled:
                 return
             if success:
@@ -1464,6 +1628,8 @@ class VideoDownloaderApp(ctk.CTk):
                 self._safe_config(ui["progress_bar"], progress_color=MAC_RED)
                 self._safe_config(ui["percent_label"], text_color=MAC_RED)
                 self._safe_config(ui["start_btn"], state="normal")
+                if diagnosis:
+                    self._show_card_error(task, diagnosis)
             self.update_log_display(task)
 
         if task.is_playlist:

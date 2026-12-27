@@ -117,7 +117,7 @@ def download_file(
                     curl_bin,
                     "-fsSL",
                     "--connect-timeout", "15",
-                    "--max-time", str(timeout),
+                    "--max-time", str(max(timeout, 300)),
                     "-A", USER_AGENT,
                     "-o", str(tmp),
                     url,
@@ -323,9 +323,33 @@ class BinaryManager:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = Path(tmp_dir)
             if IS_WIN:
+                # 1. Быстрый компактный бинарник (~30 МБ) с eugeneware/ffmpeg-static
+                try:
+                    release = fetch_json(
+                        "https://api.github.com/repos/eugeneware/ffmpeg-static/releases/latest",
+                        timeout=15,
+                    )
+                    asset_url = ""
+                    for asset in release.get("assets", []):
+                        if str(asset.get("name", "")) == "ffmpeg-win32-x64.gz":
+                            asset_url = str(asset.get("browser_download_url", ""))
+                            break
+                    if asset_url:
+                        gz_path = tmp / "ffmpeg-win32-x64.gz"
+                        download_file(asset_url, gz_path, progress_cb=progress_cb, timeout=180)
+                        out_path = self.bin_dir / "ffmpeg.exe"
+                        tmp_out = out_path.with_suffix(".tmp")
+                        with gzip.open(gz_path, "rb") as src, open(tmp_out, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        os.replace(tmp_out, out_path)
+                        return
+                except Exception:
+                    pass
+
+                # 2. Резерв: официальная сборка yt-dlp/FFmpeg-Builds
                 zip_path = tmp / "ffmpeg.zip"
                 url = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-                download_file(url, zip_path, progress_cb=progress_cb, timeout=90)
+                download_file(url, zip_path, progress_cb=progress_cb, timeout=180)
                 if not _extract_binaries_from_zip(zip_path, {"ffmpeg.exe"}, self.bin_dir):
                     raise RuntimeError("В архиве не найден ffmpeg.exe")
                 return
@@ -534,11 +558,9 @@ class BinaryManager:
                     summary.append(f"Deno: актуально ({local_deno or 'ок'})")
             except Exception:
                 summary.append("Deno: проверка пропущена")
-        elif self.js_runtime:
-            versions = self.get_component_versions()
-            summary.append(f"JS: {versions.get('js', self.js_runtime[0])}")
-
         versions = self.get_component_versions()
+        if not managed_deno.is_file() and self.js_runtime:
+            summary.append(f"JS: {versions.get('js', self.js_runtime[0])}")
         summary.append(f"FFmpeg: {versions.get('ffmpeg', 'ок')}")
         self.refresh_paths()
         return summary
