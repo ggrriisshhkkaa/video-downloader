@@ -90,8 +90,8 @@ jobs:
           cfg = AppConfig()
           bm = BinaryManager()
           assert "yt-dlp" in bm.missing_components()
-          diag = diagnose_download_error("ERROR: Could not copy Chrome cookie database", "Chrome", True)
-          assert diag.action == "retry" and "Закройте" in diag.details
+          diag = diagnose_download_error(["ERROR: Could not copy Chrome cookie database"], "Chrome")
+          assert diag.action == "open_settings" and "Закройте браузер" in diag.hint
           assert _select_platform_asset([{"name": "VideoDownloader-Windows-x64.exe", "browser_download_url": "https://example/win.exe"}]) == ("https://example/win.exe", "VideoDownloader-Windows-x64.exe")
           print("Native Windows smoke test OK")
           '@ | python -
