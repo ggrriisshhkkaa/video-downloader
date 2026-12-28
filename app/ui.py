@@ -110,7 +110,7 @@ def _apply_window_icon(win: tk.Misc) -> None:
 
 
 def _position_and_show_dialog(dialog: ctk.CTkToplevel, parent: tk.Misc, width: int, height: int) -> None:
-    """Показывает диалог плавно (без мигания 200x200) ровно по центру родительского окна."""
+    """Показывает диалог плавно ровно по центру родительского окна."""
     dialog.update_idletasks()
     # На Windows с масштабированием DPI (125%/150%) автоматически добавляем высоту, чтобы ничего не обрезалось
     final_h = max(height, dialog.winfo_reqheight() + 12)
@@ -118,7 +118,8 @@ def _position_and_show_dialog(dialog: ctk.CTkToplevel, parent: tk.Misc, width: i
     py = max(40, parent.winfo_rooty() + (parent.winfo_height() - final_h) // 2)
     dialog.geometry(f"{width}x{final_h}+{px}+{py}")
     dialog.update_idletasks()
-    dialog.deiconify()
+    if IS_MAC:
+        dialog.deiconify()
     dialog.lift()
     dialog.focus_force()
     if IS_WIN:
@@ -135,7 +136,8 @@ class MacPermissionDialog(ctk.CTkToplevel):
         on_retry,
     ) -> None:
         super().__init__(parent)
-        self.withdraw()
+        if IS_MAC:
+            self.withdraw()
         self.parent = parent
         self.on_retry = on_retry
 
@@ -252,7 +254,8 @@ class UpdateDialog(ctk.CTkToplevel):
         on_restart_required,
     ) -> None:
         super().__init__(parent)
-        self.withdraw()
+        if IS_MAC:
+            self.withdraw()
         self.parent = parent
         self.info = info
         self.on_restart_required = on_restart_required
@@ -386,7 +389,8 @@ class SettingsDialog(ctk.CTkToplevel):
 
     def __init__(self, parent: "VideoDownloaderApp") -> None:
         super().__init__(parent)
-        self.withdraw()
+        if IS_MAC:
+            self.withdraw()
         self.parent = parent
         self._checking = False
 
@@ -659,7 +663,9 @@ class VideoDownloaderApp(ctk.CTk):
         )
 
         super().__init__()
-        self.withdraw()
+        if IS_MAC:
+            # На Windows withdraw() внутри CTk.__init__ до mainloop() оставляет окно невидимым в фоне!
+            self.withdraw()
 
         self.title(APP_NAME)
         self.geometry("420x600")
@@ -695,7 +701,8 @@ class VideoDownloaderApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.update_idletasks()
-        self.deiconify()
+        if IS_MAC:
+            self.deiconify()
         if IS_WIN:
             # Перебиваем дефолтную иконку CustomTkinter, которую CTk ставит через after(200)
             self.after(250, self._apply_app_icon)

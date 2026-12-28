@@ -90,6 +90,7 @@ jobs:
           $exe = Join-Path (Get-Location) "dist\VideoDownloader-Windows-x64.exe"
           $proc = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 6
+          $proc.Refresh()
           if ($proc.HasExited) {
             Write-Host "EXE EXITED EARLY! ExitCode = $($proc.ExitCode)"
             $crashLog = Join-Path $env:APPDATA "VideoDownloader\crash.log"
@@ -97,12 +98,19 @@ jobs:
               Write-Host "=== crash.log ==="
               Get-Content $crashLog
             }
-            Write-Host "=== Windows Application Error Events ==="
-            Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
             exit 1
           }
-          Write-Host "Built Windows .exe stayed alive cleanly for 6s (PID $($proc.Id))!"
-          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          # Проверяем, что у дочернего процесса PyInstaller реально появилось видимое окно (MainWindowHandle != 0)
+          $allProcs = Get-Process -Name "VideoDownloader-Windows-x64" -ErrorAction SilentlyContinue
+          $visible = $allProcs | Where-Object { $_.MainWindowHandle -ne 0 }
+          if (-not $visible) {
+            Write-Host "ERROR: Process is running in background but NO VISIBLE WINDOW appeared!"
+            $allProcs | Format-Table Id, ProcessName, MainWindowHandle, MainWindowTitle
+            $allProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+            exit 1
+          }
+          Write-Host "VISIBLE WINDOWS APP CONFIRMED! Title: '$($visible[0].MainWindowTitle)' (HWND=$($visible[0].MainWindowHandle))"
+          $allProcs | Stop-Process -Force -ErrorAction SilentlyContinue
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
