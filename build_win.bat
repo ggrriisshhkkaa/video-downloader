@@ -11,6 +11,8 @@ pyinstaller ^
   --noconfirm ^
   --onefile ^
   --windowed ^
+  --noupx ^
+  --version-file "assets\win_version_info.txt" ^
   --name "VideoDownloader-Windows-x64" ^
   --icon "assets\icon.ico" ^
   --add-data "assets;assets" ^
