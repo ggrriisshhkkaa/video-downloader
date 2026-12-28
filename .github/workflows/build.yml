@@ -84,6 +84,26 @@ jobs:
             --collect-all certifi `
             main.py
 
+      - name: Test built Windows .exe launch
+        shell: pwsh
+        run: |
+          $exe = Join-Path (Get-Location) "dist\VideoDownloader-Windows-x64.exe"
+          $proc = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 6
+          if ($proc.HasExited) {
+            Write-Host "EXE EXITED EARLY! ExitCode = $($proc.ExitCode)"
+            $crashLog = Join-Path $env:APPDATA "VideoDownloader\crash.log"
+            if (Test-Path $crashLog) {
+              Write-Host "=== crash.log ==="
+              Get-Content $crashLog
+            }
+            Write-Host "=== Windows Application Error Events ==="
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
+            exit 1
+          }
+          Write-Host "Built Windows .exe stayed alive cleanly for 6s (PID $($proc.Id))!"
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
