@@ -23,8 +23,8 @@ URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 def decode_subprocess_bytes(raw: bytes) -> str:
     """
     Корректно декодирует вывод yt-dlp / ffmpeg на Windows и macOS без «ромбиков» ():
-    сначала пробует UTF-8, а если на русской Windows бинарник выдал cp1251/cp866 —
-    автоматически подбирает системную кодировку.
+    сначала пробует UTF-8, а если на Windows бинарник выдал однобайтовую кодировку
+    (cp1251 / cp866 / системную) — автоматически декодирует её.
     """
     if not raw:
         return ""
@@ -32,9 +32,27 @@ def decode_subprocess_bytes(raw: bytes) -> str:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         pass
-    preferred = locale.getpreferredencoding(False) or ""
-    for enc in (preferred, "cp1251", "cp866"):
-        if not enc or enc.lower().replace("-", "") == "utf8":
+    preferred = (locale.getpreferredencoding(False) or "").lower()
+    # Если на англоязычной Windows (cp1252) пришли байты кириллицы cp1251 (подряд >= 3 байта 0xC0..0xFF),
+    # декодируем как cp1251, чтобы не получить западноевропейские кракозябры.
+    has_cyrillic_run = False
+    run = 0
+    for b in raw:
+        if 0xC0 <= b <= 0xFF or b in (0xA8, 0xB8):
+            run += 1
+            if run >= 3:
+                has_cyrillic_run = True
+                break
+        else:
+            run = 0
+
+    candidates = (
+        ("cp1251", preferred, "cp866")
+        if has_cyrillic_run and preferred not in ("cp1251", "cp866")
+        else (preferred, "cp1251", "cp866")
+    )
+    for enc in candidates:
+        if not enc or enc.replace("-", "") == "utf8":
             continue
         try:
             return raw.decode(enc)
