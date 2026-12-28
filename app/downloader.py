@@ -1,3 +1,4 @@
+import locale
 import os
 import re
 import signal
@@ -17,6 +18,29 @@ MERGING_RE = re.compile(r'Merging formats into\s+["\']?(.*?)["\']?$')
 ALREADY_DL_RE = re.compile(r"\[download\]\s+(.*?)\s+has already been downloaded")
 AV1_STREAM_RE = re.compile(r"Video:\s*av1\b", re.IGNORECASE)
 URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+
+
+def decode_subprocess_bytes(raw: bytes) -> str:
+    """
+    Корректно декодирует вывод yt-dlp / ffmpeg на Windows и macOS без «ромбиков» ():
+    сначала пробует UTF-8, а если на русской Windows бинарник выдал cp1251/cp866 —
+    автоматически подбирает системную кодировку.
+    """
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    preferred = locale.getpreferredencoding(False) or ""
+    for enc in (preferred, "cp1251", "cp866"):
+        if not enc or enc.lower().replace("-", "") == "utf8":
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 @dataclass
@@ -404,16 +428,14 @@ class DownloadEngine:
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=45,
                 **get_subprocess_kwargs(),
             )
-            if proc.returncode == 0 and proc.stdout.strip():
+            stdout_text = decode_subprocess_bytes(proc.stdout or b"")
+            if proc.returncode == 0 and stdout_text.strip():
                 items: list[str] = []
                 pl_title = ""
-                for line in proc.stdout.strip().splitlines():
+                for line in stdout_text.strip().splitlines():
                     if "|||" in line:
                         pt, t = line.split("|||", 1)
                         if not pl_title and pt and pt != "NA":
@@ -452,10 +474,6 @@ class DownloadEngine:
             popen_kwargs: dict = {
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "bufsize": 1,
                 **get_subprocess_kwargs(),
             }
             if not IS_WIN:
@@ -469,11 +487,12 @@ class DownloadEngine:
             cookie_error_seen = False
             assert process.stdout is not None
 
-            for raw_line in process.stdout:
+            for raw_bytes in iter(process.stdout.readline, b""):
                 if task.is_cancelled:
                     terminate_process(process)
                     return
 
+                raw_line = decode_subprocess_bytes(raw_bytes)
                 clean_line = ANSI_ESCAPE_RE.sub("", raw_line).strip()
                 if not clean_line:
                     continue

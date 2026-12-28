@@ -33,11 +33,21 @@ jobs:
           import app.constants as C
           from app.config import AppConfig, SUPPORTED_BROWSERS
           from app.binaries import BinaryManager
-          from app.downloader import diagnose_download_error
+          from app.downloader import decode_subprocess_bytes, diagnose_download_error
+          from app.keyboard import resolve_shortcut_action
           from app.updater import _select_platform_asset
+          from types import SimpleNamespace
           import app.ui  # verify UI module imports cleanly on Windows
 
           assert C.IS_WIN and "Safari" not in SUPPORTED_BROWSERS and "Яндекс" in SUPPORTED_BROWSERS
+          assert decode_subprocess_bytes("Тест русского названия".encode("utf-8")) == "Тест русского названия"
+          assert decode_subprocess_bytes("Тест русского названия".encode("cp1251")) == "Тест русского названия"
+          assert resolve_shortcut_action(SimpleNamespace(state=0x4, keycode=86, char="", keysym="??")) == "paste"
+          assert resolve_shortcut_action(SimpleNamespace(state=0x4, keycode=67, char="", keysym="??")) == "copy"
+          assert resolve_shortcut_action(SimpleNamespace(state=0x4, keycode=88, char="", keysym="??")) == "cut"
+          assert resolve_shortcut_action(SimpleNamespace(state=0x4, keycode=65, char="", keysym="??")) == "select_all"
+          assert resolve_shortcut_action(SimpleNamespace(state=0x4, keycode=188, char="", keysym="??")) == "settings"
+          assert resolve_shortcut_action(SimpleNamespace(state=0x0, keycode=86, char="м", keysym="Cyrillic_em")) is None
           kw = C.get_subprocess_kwargs()
           assert kw.get("creationflags", 0) != 0 and kw["env"]["PYTHONUTF8"] == "1"
           cfg = AppConfig()

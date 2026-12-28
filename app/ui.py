@@ -2,6 +2,7 @@ import os
 import platform
 import subprocess
 import threading
+import time
 import tkinter as tk
 import urllib.parse
 import webbrowser
@@ -53,6 +54,7 @@ from app.downloader import (
     extract_clean_url,
     terminate_process,
 )
+from app.keyboard import attach_entry_context_menu, bind_cross_platform_shortcuts
 from app.updater import (
     AppUpdateInfo,
     can_self_replace,
@@ -662,6 +664,10 @@ class VideoDownloaderApp(ctk.CTk):
         self.title(APP_NAME)
         self.geometry("420x600")
         self.minsize(400, 500)
+        if IS_WIN:
+            # На Windows перерисовка ширины в CustomTkinter сильно дёргает канвасы;
+            # оставляем плавное изменение высоты окна для списка загрузок.
+            self.resizable(False, True)
         self.configure(fg_color=MAC_BG)
         self._apply_app_icon()
 
@@ -880,12 +886,16 @@ class VideoDownloaderApp(ctk.CTk):
             messagebox.showerror("Ошибка", f"Не удалось создать папку: {e}")
 
     def bind_hotkeys(self) -> None:
-        mod = "Command" if IS_MAC else "Control"
-        self.bind_all(f"<{mod}-Key>", self.handle_command_hotkey)
-        self.bind_all(f"<{mod}-comma>", self.open_settings)
-        self.url_entry.bind(f"<{mod}-Key>", self.handle_command_hotkey)
-        if hasattr(self.url_entry, "_entry"):
-            self.url_entry._entry.bind(f"<{mod}-Key>", self.handle_command_hotkey)
+        bind_cross_platform_shortcuts(
+            self,
+            on_action=self.handle_shortcut_action,
+            entry_widgets=[self.url_entry],
+        )
+        attach_entry_context_menu(
+            self.url_entry,
+            on_paste=self.paste_url,
+            on_select_all=self.select_all_url,
+        )
 
     def select_all_url(self, event=None):
         self.url_entry.focus_set()
@@ -901,50 +911,51 @@ class VideoDownloaderApp(ctk.CTk):
                 pass
         return "break"
 
-    def handle_command_hotkey(self, event):
-        # Не перехватываем горячие клавиши, если фокус в текстовом логе или в дочернем диалоге
-        focused = self.focus_get()
-        if focused is not None:
-            if focused.winfo_toplevel() is not self:
-                return None
-            if isinstance(focused, tk.Text):
-                return None
-
-        char = getattr(event, "char", "")
-        keysym = getattr(event, "keysym", "").lower()
-        keycode = getattr(event, "keycode", 0)
-
-        # Ctrl+V / Cmd+V (включая русскую раскладку и Windows control-код \x16 / VK_V=86)
-        if (
-            char in ("v", "V", "м", "М", "\x16")
-            or keysym in ("v", "cyrillic_em")
-            or (IS_WIN and keycode == 86)
-        ):
-            return self.paste_url()
-
-        # Ctrl+A / Cmd+A (включая русскую раскладку и Windows control-код \x01 / VK_A=65)
-        if (
-            char in ("a", "A", "ф", "Ф", "\x01")
-            or keysym in ("a", "cyrillic_ef", "ef")
-            or (IS_WIN and keycode == 65)
-        ):
-            return self.select_all_url(event)
-
-        # Ctrl+, / Cmd+, (включая русскую раскладку «б» и Windows VK_OEM_COMMA=188)
-        if (
-            char in (",", "б", "Б")
-            or keysym in ("comma", "cyrillic_be")
-            or (IS_WIN and keycode == 188)
-        ):
+    def handle_shortcut_action(self, action: str, event: tk.Event) -> str | None:
+        if action == "settings":
             self.open_settings()
+            return "break"
+
+        focused = self.focus_get()
+        if focused is not None and focused.winfo_toplevel() is not self:
+            return None
+
+        # Если фокус в текстовом логе — разрешаем копировать и выделять всё в нём
+        if isinstance(focused, tk.Text):
+            if action == "copy":
+                focused.event_generate("<<Copy>>")
+                return "break"
+            if action == "select_all":
+                focused.tag_add("sel", "1.0", "end-1c")
+                return "break"
+            return None
+
+        inner_entry = getattr(self.url_entry, "_entry", None)
+        if action == "paste":
+            return self.paste_url()
+        if action == "select_all":
+            return self.select_all_url(event)
+        if action == "copy" and inner_entry is not None:
+            inner_entry.event_generate("<<Copy>>")
+            return "break"
+        if action == "cut" and inner_entry is not None:
+            inner_entry.event_generate("<<Cut>>")
             return "break"
         return None
 
     def paste_url(self):
         try:
-            clip = self.clipboard_get()
+            clip = self.clipboard_get().strip()
+            if not clip:
+                return "break"
+            self.url_entry.focus_set()
+            if hasattr(self.url_entry, "_deactivate_placeholder"):
+                try:
+                    self.url_entry._deactivate_placeholder()
+                except Exception:
+                    pass
             self.url_entry.delete(0, "end")
-            self.url_entry.insert(0, clip.strip())
+            self.url_entry.insert(0, clip)
         except Exception:
             pass
         return "break"
@@ -1214,39 +1225,40 @@ class VideoDownloaderApp(ctk.CTk):
         )
         self.empty_label.pack(pady=40)
 
+    def _on_main_mousewheel(self, event) -> None:
+        try:
+            canvas = self.tasks_container._parent_canvas
+            yview = canvas.yview()
+            if IS_MAC:
+                delta = event.delta
+                step = -max(1, int(round(delta))) if delta > 0 else (max(1, int(round(abs(delta)))) if delta < 0 else 0)
+            else:
+                # На Windows стандартный щелчок колеса = 120 -> 3 единицы для плавного отклика
+                step = -3 if event.delta > 0 else (3 if event.delta < 0 else 0)
+            if step == 0:
+                return
+            if (step < 0 and yview[0] <= 0.001) or (step > 0 and yview[1] >= 0.999):
+                return
+            canvas.yview_scroll(step, "units")
+        except Exception:
+            pass
+
     def _bind_main_scroll(self, widget, exclude_widgets=None) -> None:
         if exclude_widgets and widget in exclude_widgets:
             return
         if isinstance(widget, (ctk.CTkScrollableFrame, ctk.CTkTextbox, tk.Text)):
             return
 
-        def _on_mousewheel(event) -> None:
-            try:
-                canvas = self.tasks_container._parent_canvas
-                yview = canvas.yview()
-                delta = event.delta if IS_MAC else (event.delta / 120.0)
-                if delta > 0:
-                    step = -max(1, int(round(delta))) if abs(delta) >= 1 else -1
-                elif delta < 0:
-                    step = max(1, int(round(abs(delta)))) if abs(delta) >= 1 else 1
-                else:
-                    return
-                if (step < 0 and yview[0] <= 0.001) or (step > 0 and yview[1] >= 0.999):
-                    return
-                canvas.yview_scroll(step, "units")
-            except Exception:
-                pass
-
-        widget.bind("<MouseWheel>", _on_mousewheel, add="+")
+        widget.bind("<MouseWheel>", self._on_main_mousewheel, add="+")
         if not IS_MAC and not IS_WIN:
             widget.bind(
                 "<Button-4>",
-                lambda e: self.tasks_container._parent_canvas.yview_scroll(-1, "units"),
+                lambda e: self.tasks_container._parent_canvas.yview_scroll(-2, "units"),
                 add="+",
             )
             widget.bind(
                 "<Button-5>",
-                lambda e: self.tasks_container._parent_canvas.yview_scroll(1, "units"),
+                lambda e: self.tasks_container._parent_canvas.yview_scroll(2, "units"),
                 add="+",
             )
 
@@ -1338,53 +1350,8 @@ class VideoDownloaderApp(ctk.CTk):
         )
         percent_label.pack(side="right", padx=(6, 0))
 
-        # Скрытый блок понятного объяснения ошибки + быстрое действие
-        error_box = ctk.CTkFrame(card, fg_color=MAC_BG, corner_radius=8)
-        error_title = ctk.CTkLabel(
-            error_box, text="", text_color=MAC_RED, font=FONT_SMALL, anchor="w"
-        )
-        error_title.pack(fill="x", padx=10, pady=(6, 1))
-        error_hint = ctk.CTkLabel(
-            error_box,
-            text="",
-            text_color=MAC_TEXT_SUB,
-            font=FONT_SMALL,
-            anchor="w",
-            justify="left",
-            wraplength=320,
-        )
-        error_hint.pack(fill="x", padx=10, pady=(0, 6))
-        error_action_btn = ctk.CTkButton(
-            error_box,
-            text="Открыть Настройки",
-            height=24,
-            corner_radius=6,
-            font=FONT_SMALL,
-            fg_color=MAC_BLUE,
-            hover_color=MAC_BLUE_HOVER,
-            text_color="#FFFFFF",
-            command=self.open_settings,
-        )
-
-        log_text = ctk.CTkTextbox(
-            card,
-            height=60,
-            fg_color=MAC_BG,
-            text_color=MAC_TEXT_SUB,
-            corner_radius=8,
-            font=FONT_MONO,
-            border_width=0,
-        )
-        log_text.configure(state="disabled")
-
-        playlist_frame = ctk.CTkScrollableFrame(
-            card,
-            height=120,
-            fg_color=MAC_BG,
-            corner_radius=8,
-            scrollbar_button_color=MAC_SCROLLBAR,
-        )
-
+        # Тяжёлые блоки (ошибка, лог, список плейлиста) создаём лениво — только при открытии,
+        # чтобы не нагружать отрисовку и ресайз окна на Windows.
         controls = ctk.CTkFrame(card, fg_color="transparent")
         controls.pack(fill="x", padx=8, pady=(2, 10))
 
@@ -1460,23 +1427,101 @@ class VideoDownloaderApp(ctk.CTk):
             "status_label": status_label,
             "progress_bar": progress_bar,
             "percent_label": percent_label,
-            "error_box": error_box,
-            "error_title": error_title,
-            "error_hint": error_hint,
-            "error_action_btn": error_action_btn,
-            "log_text": log_text,
+            "error_box": None,
+            "error_title": None,
+            "error_hint": None,
+            "error_action_btn": None,
+            "log_text": None,
             "log_visible": False,
+            "log_update_pending": False,
             "start_btn": start_btn,
-            "playlist_frame": playlist_frame,
+            "playlist_frame": None,
             "playlist_visible": False,
         }
 
-        self._bind_main_scroll(card, exclude_widgets=(playlist_frame, log_text))
+        self._bind_main_scroll(card)
+
+    def _ensure_error_box(self, task: VideoDownloadTask) -> ctk.CTkFrame | None:
+        ui = task.ui_elements
+        if ui.get("error_box") is not None:
+            return ui["error_box"]
+        card = ui.get("frame")
+        if not card or not card.winfo_exists():
+            return None
+        error_box = ctk.CTkFrame(card, fg_color=MAC_BG, corner_radius=8)
+        error_title = ctk.CTkLabel(
+            error_box, text="", text_color=MAC_RED, font=FONT_SMALL, anchor="w"
+        )
+        error_title.pack(fill="x", padx=10, pady=(6, 1))
+        error_hint = ctk.CTkLabel(
+            error_box,
+            text="",
+            text_color=MAC_TEXT_SUB,
+            font=FONT_SMALL,
+            anchor="w",
+            justify="left",
+            wraplength=320,
+        )
+        error_hint.pack(fill="x", padx=10, pady=(0, 6))
+        error_action_btn = ctk.CTkButton(
+            error_box,
+            text="Открыть Настройки",
+            height=24,
+            corner_radius=6,
+            font=FONT_SMALL,
+            fg_color=MAC_BLUE,
+            hover_color=MAC_BLUE_HOVER,
+            text_color="#FFFFFF",
+            command=self.open_settings,
+        )
+        ui["error_box"] = error_box
+        ui["error_title"] = error_title
+        ui["error_hint"] = error_hint
+        ui["error_action_btn"] = error_action_btn
+        self._bind_main_scroll(error_box)
+        return error_box
+
+    def _ensure_log_box(self, task: VideoDownloadTask) -> ctk.CTkTextbox | None:
+        ui = task.ui_elements
+        if ui.get("log_text") is not None:
+            return ui["log_text"]
+        card = ui.get("frame")
+        if not card or not card.winfo_exists():
+            return None
+        log_text = ctk.CTkTextbox(
+            card,
+            height=60,
+            fg_color=MAC_BG,
+            text_color=MAC_TEXT_SUB,
+            corner_radius=8,
+            font=FONT_MONO,
+            border_width=0,
+        )
+        log_text.configure(state="disabled")
+        ui["log_text"] = log_text
+        return log_text
+
+    def _ensure_playlist_frame(self, task: VideoDownloadTask) -> ctk.CTkScrollableFrame | None:
+        ui = task.ui_elements
+        if ui.get("playlist_frame") is not None:
+            return ui["playlist_frame"]
+        card = ui.get("frame")
+        if not card or not card.winfo_exists():
+            return None
+        playlist_frame = ctk.CTkScrollableFrame(
+            card,
+            height=120,
+            fg_color=MAC_BG,
+            corner_radius=8,
+            scrollbar_button_color=MAC_SCROLLBAR,
+        )
+        ui["playlist_frame"] = playlist_frame
+        return playlist_frame
 
     def _show_card_error(self, task: VideoDownloadTask, diagnosis: ErrorDiagnosis) -> None:
         def _render() -> None:
             ui = task.ui_elements
-            box = ui.get("error_box")
+            box = self._ensure_error_box(task)
             if not box or not box.winfo_exists():
                 return
             ui["error_title"].configure(text=diagnosis.title)
@@ -1513,7 +1558,9 @@ class VideoDownloaderApp(ctk.CTk):
         if task.ui_elements.get("playlist_visible"):
             self.toggle_playlist(task_id)
 
-        log_text = task.ui_elements["log_text"]
+        log_text = self._ensure_log_box(task)
+        if not log_text:
+            return
         if task.ui_elements["log_visible"]:
             log_text.pack_forget()
             task.ui_elements["log_visible"] = False
@@ -1529,13 +1576,17 @@ class VideoDownloaderApp(ctk.CTk):
         if task.ui_elements.get("log_visible"):
             self.toggle_log(task_id)
 
-        pl_frame = task.ui_elements["playlist_frame"]
+        pl_frame = self._ensure_playlist_frame(task)
+        if not pl_frame:
+            return
         if task.ui_elements["playlist_visible"]:
             pl_frame.pack_forget()
             task.ui_elements["playlist_visible"] = False
         else:
             pl_frame.pack(fill="x", padx=12, pady=4, before=task.ui_elements["controls"])
             task.ui_elements["playlist_visible"] = True
+            if task.playlist_items and not pl_frame.winfo_children():
+                self._render_playlist_items(pl_frame, task.playlist_items)
 
     def start_task(self, task_id: int) -> None:
         task = self.tasks.get(task_id)
@@ -1611,14 +1662,27 @@ class VideoDownloaderApp(ctk.CTk):
             self._safe_config(ui["status_label"], **kwargs)
 
         last_pct_text = ""
+        last_progress_ts = 0.0
 
         def _on_progress(frac: float, pct_text: str) -> None:
-            nonlocal last_pct_text
+            nonlocal last_pct_text, last_progress_ts
+            now = time.monotonic()
             if pct_text == last_pct_text:
                 return
+            if frac < 1.0 and (now - last_progress_ts) < 0.08:
+                return
             last_pct_text = pct_text
-            self._safe_set(ui["progress_bar"], frac)
-            self._safe_config(ui["percent_label"], text=pct_text)
+            last_progress_ts = now
+
+            def _apply(f: float = frac, t: str = pct_text) -> None:
+                bar = ui.get("progress_bar")
+                lbl = ui.get("percent_label")
+                if bar and bar.winfo_exists():
+                    bar.set(f)
+                if lbl and lbl.winfo_exists():
+                    lbl.configure(text=t)
+
+            self.after(0, _apply)
 
         def _on_done(success: bool, diagnosis: ErrorDiagnosis | None) -> None:
             if task.is_cancelled:
@@ -1668,6 +1732,18 @@ class VideoDownloaderApp(ctk.CTk):
             daemon=True,
         ).start()
 
+    def _render_playlist_items(self, pl_frame: ctk.CTkScrollableFrame, items: list[str]) -> None:
+        for w in pl_frame.winfo_children():
+            w.destroy()
+        for i, title in enumerate(items, start=1):
+            ctk.CTkLabel(
+                pl_frame,
+                text=f"{i}. {title}",
+                text_color=MAC_TEXT_SUB,
+                font=FONT_SMALL,
+                anchor="w",
+            ).pack(fill="x", pady=1)
+
     def _build_playlist_ui(self, task: VideoDownloadTask, items: list[str]) -> None:
         task.playlist_items = items
 
@@ -1675,24 +1751,19 @@ class VideoDownloaderApp(ctk.CTk):
             pl_frame = task.ui_elements.get("playlist_frame")
             if not pl_frame or not pl_frame.winfo_exists():
                 return
-            for w in pl_frame.winfo_children():
-                w.destroy()
-            for i, title in enumerate(items, start=1):
-                ctk.CTkLabel(
-                    pl_frame,
-                    text=f"{i}. {title}",
-                    text_color=MAC_TEXT_SUB,
-                    font=FONT_SMALL,
-                    anchor="w",
-                ).pack(fill="x", pady=1)
+            self._render_playlist_items(pl_frame, items)
 
         self.after(0, _render)
 
     def update_log_display(self, task: VideoDownloadTask) -> None:
         if not task.ui_elements.get("log_visible"):
             return
+        if task.ui_elements.get("log_update_pending"):
+            return
+        task.ui_elements["log_update_pending"] = True
 
         def _update() -> None:
+            task.ui_elements["log_update_pending"] = False
             if not task.ui_elements.get("log_visible"):
                 return
             log_box = task.ui_elements.get("log_text")
@@ -1704,7 +1775,7 @@ class VideoDownloaderApp(ctk.CTk):
             log_box.configure(state="disabled")
             log_box.see("end")
 
-        self.after(0, _update)
+        self.after(60, _update)
 
     def delete_task(self, task_id: int) -> None:
         task = self.tasks.pop(task_id, None)
