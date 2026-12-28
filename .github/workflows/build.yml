@@ -46,7 +46,17 @@ jobs:
           diag = diagnose_download_error(["ERROR: Could not copy Chrome cookie database"], "Chrome")
           assert diag.action == "open_settings" and "Закройте браузер" in diag.hint
           assert _select_platform_asset([{"name": "VideoDownloader-Windows-x64.exe", "browser_download_url": "https://example/win.exe"}]) == ("https://example/win.exe", "VideoDownloader-Windows-x64.exe")
-          print("Native Windows smoke test OK")
+
+          # Реальный запуск GUI на Windows (ловит ошибки Tcl/Tk, биндов, шрифтов и диалогов)
+          app = app.ui.VideoDownloaderApp()
+          app.withdraw()
+          app.update_idletasks()
+          app.open_settings()
+          app.update_idletasks()
+          if app._settings_dialog:
+              app._settings_dialog.destroy()
+          app.destroy()
+          print("Native Windows GUI + core smoke test OK")
           '@ | python -
 
       - name: Build Windows .exe

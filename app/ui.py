@@ -883,7 +883,6 @@ class VideoDownloaderApp(ctk.CTk):
         mod = "Command" if IS_MAC else "Control"
         self.bind_all(f"<{mod}-Key>", self.handle_command_hotkey)
         self.bind_all(f"<{mod}-comma>", self.open_settings)
-        self.bind_all(f"<{mod}-cyrillic_be>", self.open_settings)
         self.url_entry.bind(f"<{mod}-Key>", self.handle_command_hotkey)
         if hasattr(self.url_entry, "_entry"):
             self.url_entry._entry.bind(f"<{mod}-Key>", self.handle_command_hotkey)
@@ -930,6 +929,15 @@ class VideoDownloaderApp(ctk.CTk):
             or (IS_WIN and keycode == 65)
         ):
             return self.select_all_url(event)
+
+        # Ctrl+, / Cmd+, (включая русскую раскладку «б» и Windows VK_OEM_COMMA=188)
+        if (
+            char in (",", "б", "Б")
+            or keysym in ("comma", "cyrillic_be")
+            or (IS_WIN and keycode == 188)
+        ):
+            self.open_settings()
+            return "break"
         return None
 
     def paste_url(self):
