@@ -147,10 +147,14 @@ def download_and_apply_update(
 
         extract_dir = work_dir / "extracted"
         extract_dir.mkdir(exist_ok=True)
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            zf.extractall(extract_dir)
+        # На macOS обязательно распаковываем через системный ditto, т.к. zipfile.extractall()
+        # стирает права на запуск (+x) и ломает симлинки внутри .app!
+        subprocess.run(
+            ["/usr/bin/ditto", "-x", "-k", str(archive_path), str(extract_dir)],
+            check=True,
+        )
 
-        new_apps = list(extract_dir.rglob("*.app"))
+        new_apps = [p for p in extract_dir.rglob("*.app") if "__MACOSX" not in p.parts]
         if not new_apps:
             raise RuntimeError("В архиве обновления не найден файл .app")
         new_app = new_apps[0]
@@ -165,14 +169,15 @@ set -e
 while kill -0 {pid} 2>/dev/null; do sleep 0.3; done
 rm -rf {q_backup}
 mv {q_bundle} {q_backup}
-if cp -R {q_new} {q_bundle}; then
+if /usr/bin/ditto {q_new} {q_bundle}; then
     rm -rf {q_backup}
 else
     mv {q_backup} {q_bundle}
     exit 1
 fi
+chmod +x {q_bundle}/Contents/MacOS/* 2>/dev/null || true
 xattr -dr com.apple.quarantine {q_bundle} 2>/dev/null || true
-open {q_bundle}
+open -n {q_bundle}
 rm -rf {q_work}
 """
         script_path.write_text(script, encoding="utf-8")
