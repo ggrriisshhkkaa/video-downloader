@@ -715,39 +715,29 @@ class VideoDownloaderApp(ctk.CTk):
     # --- Верхнее системное меню (Настройки / О приложении) ---
 
     def setup_menu(self) -> None:
+        # На macOS меню отображается в системной верхней панели экрана.
+        # На Windows tk.Menu рисует лишнюю белую полосу прямо под тёмным заголовком окна —
+        # поэтому на Windows меню-бар не вешаем, а настройки открываются кнопкой ⚙ и по Ctrl+,.
+        if not IS_MAC:
+            return
         menubar = tk.Menu(self)
-        if IS_MAC:
-            app_menu = tk.Menu(menubar, name="apple", tearoff=0)
-            app_menu.add_command(
-                label=f"О приложении {APP_NAME}",
-                command=self.open_settings,
-            )
-            app_menu.add_separator()
-            app_menu.add_command(
-                label="Настройки...",
-                accelerator="Command+,",
-                command=self.open_settings,
-            )
-            menubar.add_cascade(menu=app_menu)
-            try:
-                self.createcommand("tk::mac::ShowPreferences", self.open_settings)
-                self.createcommand("tk::mac::ShowAbout", self.open_settings)
-            except Exception:
-                pass
-        else:
-            app_menu = tk.Menu(menubar, tearoff=0)
-            app_menu.add_command(
-                label="Настройки...",
-                accelerator="Ctrl+,",
-                command=self.open_settings,
-            )
-            app_menu.add_separator()
-            app_menu.add_command(
-                label=f"О приложении ({APP_VERSION_DISPLAY})",
-                command=self.open_settings,
-            )
-            menubar.add_cascade(label=APP_NAME, menu=app_menu)
-
+        app_menu = tk.Menu(menubar, name="apple", tearoff=0)
+        app_menu.add_command(
+            label=f"О приложении {APP_NAME}",
+            command=self.open_settings,
+        )
+        app_menu.add_separator()
+        app_menu.add_command(
+            label="Настройки...",
+            accelerator="Command+,",
+            command=self.open_settings,
+        )
+        menubar.add_cascade(menu=app_menu)
+        try:
+            self.createcommand("tk::mac::ShowPreferences", self.open_settings)
+            self.createcommand("tk::mac::ShowAbout", self.open_settings)
+        except Exception:
+            pass
         self.configure(menu=menubar)
 
     def open_settings(self, event=None) -> None:

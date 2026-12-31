@@ -4,8 +4,8 @@ from pathlib import Path
 
 APP_NAME = "Video Downloader"
 APP_ID = "VideoDownloader"
-APP_VERSION = "3.1.0"
-APP_VERSION_DISPLAY = "3.1"
+APP_VERSION = "3.1.1"
+APP_VERSION_DISPLAY = "3.1.1"
 APP_AUTHOR = "гришка ✿"
 
 # Адрес GitHub-репозитория для автообновления приложения и отправки баг-репортов

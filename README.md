@@ -18,6 +18,7 @@
 ## Скачать
 Перейдите во вкладку [**Releases**](https://github.com/ggrriisshhkkaa/video-downloader/releases/latest) и выберите версию для вашей системы:
 - **macOS (Apple Silicon):** `VideoDownloader-macOS-arm64.zip`
+- **macOS (Intel):** `VideoDownloader-macOS-x64.zip`
 - **Windows 10/11 (x64):** `VideoDownloader-Windows-x64.exe`
 
 ---

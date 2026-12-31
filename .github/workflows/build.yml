@@ -59,6 +59,7 @@ jobs:
 
           # Реальный запуск GUI на Windows (ловит ошибки Tcl/Tk, биндов, шрифтов и диалогов)
           app = app.ui.VideoDownloaderApp()
+          assert not app.cget("menu"), "Menubar must be disabled on Windows"
           app.withdraw()
           app.update_idletasks()
           app.open_settings()
